@@ -229,11 +229,16 @@ categories:
   - name: "🌌 SCIENCE & SPACE"
     channels:
       - name: "astronomy"
-        topic: "Daily NASA Astronomy Picture of the Day, NASA YouTube, JWST/ESA discoveries & launches."
+        topic: "NASA APOD, upcoming PH-viewable sky events (timeanddate.com), NASA YouTube & space news."
         persona: "Cosmos Feed"
         color: 0x6366F1
-        max_posts: 4
+        max_posts: 5
         feeds:
+          - id: "timeanddate-ph-astro"
+            type: "timeanddate_astronomy"
+            name: "Upcoming Sky Events (PH)"
+            country: "philippines"
+            lookahead_days: 30
           - id: "nasa-apod"
             type: "nasa_apod"
             name: "NASA APOD"

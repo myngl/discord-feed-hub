@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -26,10 +27,11 @@ def maybe_git_sync(commit_msg: str) -> str:
     """If AUTO_GIT_SYNC=true and repo has a remote, push config.yaml so GitHub Actions picks up changes."""
     if os.getenv("AUTO_GIT_SYNC", "false").lower() != "true":
         return ""
+    git_exe = shutil.which("git") or os.getenv("GIT_EXE") or "git"
     try:
-        subprocess.run(["git", "add", "config.yaml"], cwd=PROJECT_ROOT, check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-m", commit_msg], cwd=PROJECT_ROOT, check=True, capture_output=True)
-        subprocess.run(["git", "push"], cwd=PROJECT_ROOT, check=True, capture_output=True)
+        subprocess.run([git_exe, "add", "config.yaml"], cwd=PROJECT_ROOT, check=True, capture_output=True)
+        subprocess.run([git_exe, "commit", "-m", commit_msg], cwd=PROJECT_ROOT, check=True, capture_output=True)
+        subprocess.run([git_exe, "push"], cwd=PROJECT_ROOT, check=True, capture_output=True)
         return " · Synced to GitHub"
     except Exception:
         return " · (Local saved; git push skipped)"

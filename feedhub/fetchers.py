@@ -795,6 +795,165 @@ async def fetch_lemmy(client: httpx.AsyncClient, feed: dict, channel_name: str, 
     return items
 
 
+async def fetch_timeanddate_astronomy(
+    client: httpx.AsyncClient,
+    feed: dict,
+    channel_name: str,
+    category_name: str,
+) -> list[FeedItem]:
+    """Fetch upcoming celestial events from timeanddate.com with Philippines visibility checks."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    country = feed.get("country", "philippines").strip().lower()
+    lookahead_days = int(feed.get("lookahead_days", 30))
+
+    sights_resp, eclipse_resp = await asyncio.gather(
+        client.get("https://www.timeanddate.com/astronomy/sights-to-see.html", headers=headers, follow_redirects=True),
+        client.get(f"https://www.timeanddate.com/eclipse/in/{country}", headers=headers, follow_redirects=True),
+    )
+    sights_resp.raise_for_status()
+
+    # Collect confirmed country-visible eclipse paths (e.g. /eclipse/lunar/2027-february-20)
+    visible_eclipse_slugs: set[str] = set()
+    next_ph_eclipse: tuple[str, str] | None = None
+    if eclipse_resp.status_code == 200:
+        esoup = BeautifulSoup(eclipse_resp.text, "html.parser")
+        for a in esoup.select('a[href*="/eclipse/lunar/"], a[href*="/eclipse/solar/"]'):
+            href = (a.get("href") or "").strip().lower()
+            if re.search(r"/eclipse/(lunar|solar)/\d{4}-", href):
+                visible_eclipse_slugs.add(href)
+                if not next_ph_eclipse:
+                    label = a.get_text(" ", strip=True)
+                    if label:
+                        next_ph_eclipse = (label, f"https://www.timeanddate.com{a.get('href')}")
+
+    soup = BeautifulSoup(sights_resp.text, "html.parser")
+    now_utc = datetime.now(timezone.utc)
+    month_map = {
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+        "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+
+    current_year = now_utc.year
+    items: list[FeedItem] = []
+
+    def _utc_to_pht_note(text: str) -> str:
+        m = re.search(r"\b(\d{1,2}):(\d{2})\s*UTC\b", text)
+        if not m:
+            return ""
+        h, mi = int(m.group(1)), int(m.group(2))
+        pht_h = (h + 8) % 24
+        ampm = "AM" if pht_h < 12 else "PM"
+        h12 = pht_h % 12 or 12
+        next_day = " (+1 day)" if h + 8 >= 24 else ""
+        return f" (~{h12}:{mi:02d} {ampm} PHT{next_day})"
+
+    for heading in soup.select("h2, h3"):
+        htext = heading.get_text(" ", strip=True)
+        if re.fullmatch(r"20\d{2}", htext):
+            current_year = int(htext)
+            continue
+
+        m_date = re.match(r"^([A-Za-z]{3})\s+(\d{1,2})(?:/\d{1,2})?:\s*(.+)$", htext)
+        if not m_date:
+            continue
+        mon = month_map.get(m_date.group(1).lower())
+        day = int(m_date.group(2))
+        event_name = m_date.group(3).strip()
+        if not mon:
+            continue
+
+        try:
+            event_dt = datetime(current_year, mon, day, 12, 0, tzinfo=timezone.utc)
+        except ValueError:
+            continue
+
+        days_away = (event_dt - now_utc).days
+        if days_away < -1 or days_away > lookahead_days:
+            continue
+
+        p = heading.find_next_sibling("p")
+        desc = clean_text(p.get_text(" ", strip=True), 230) if p else ""
+        ev_link = "https://www.timeanddate.com/astronomy/sights-to-see.html"
+        eclipse_href = ""
+        if p:
+            a_tag = p.find("a", href=True)
+            if a_tag:
+                href = a_tag["href"]
+                ev_link = href if href.startswith("http") else f"https://www.timeanddate.com{href}"
+                if "/eclipse/" in href.lower():
+                    eclipse_href = href.lower()
+
+        low = event_name.lower()
+        if "eclipse" in low:
+            # Cross-check against timeanddate.com/eclipse/in/philippines
+            is_vis = any(
+                (eclipse_href and eclipse_href in slug)
+                or f"/{current_year}-{event_dt.strftime('%B').lower()}-" in slug
+                for slug in visible_eclipse_slugs
+            )
+            vis_line = (
+                "🇵🇭 **PH Visibility:** ✅ Viewable in the Philippines (confirmed via timeanddate.com)"
+                if is_vis
+                else "🇵🇭 **PH Visibility:** ❌ Not visible from the Philippines"
+            )
+        elif "meteor" in low:
+            vis_line = "🇵🇭 **PH Visibility:** ✅ Viewable in the Philippines (best after midnight–pre-dawn PHT, dark skies)"
+        elif any(k in low for k in ("full moon", "super", "moon", "venus", "mars", "jupiter", "saturn", "mercury", "conjunction", "elongation", "opposition")):
+            if "new moon" in low:
+                vis_line = "🇵🇭 **PH Visibility:** 🌑 Dark-sky window (best night in PH for stargazing/Milky Way)"
+            else:
+                vis_line = "🇵🇭 **PH Visibility:** ✅ Viewable nationwide in the Philippines (weather permitting)"
+        else:
+            vis_line = "🇵🇭 **PH Visibility:** 🌐 Astronomical milestone (observable seasonal shift)"
+
+        pht_note = _utc_to_pht_note(desc)
+        countdown = "Today!" if days_away <= 0 else (f"In {days_away} day" if days_away == 1 else f"In {days_away} days")
+        slug = re.sub(r"[^a-z0-9]+", "-", f"{current_year}-{mon:02d}-{day:02d}-{low}").strip("-")
+
+        items.append(
+            FeedItem(
+                feed_id=feed["id"],
+                source_name="timeanddate.com · Sky Events",
+                channel_name=channel_name,
+                category_name=category_name,
+                item_id=slug,
+                title=f"🔭 Upcoming ({countdown}): {htext}",
+                url=ev_link,
+                summary=f"{vis_line}\n{desc}{pht_note}".strip(),
+                published_at=now_utc,
+                hot_keywords=("eclipse", "meteor", "super"),
+                extra={"domain": "timeanddate.com", "favicon": "https://www.google.com/s2/favicons?domain=timeanddate.com&sz=64"},
+            )
+        )
+
+    # Also include the next confirmed Philippines-viewable eclipse so the user always sees it coming
+    if next_ph_eclipse:
+        e_label, e_url = next_ph_eclipse
+        e_slug = e_url.rstrip("/").split("/")[-1]
+        items.append(
+            FeedItem(
+                feed_id=feed["id"],
+                source_name="timeanddate.com · PH Eclipses",
+                channel_name=channel_name,
+                category_name=category_name,
+                item_id=f"next-ph-eclipse-{e_slug}",
+                title=f"🌘 Next Eclipse Viewable in the Philippines: {e_label} ({e_slug})",
+                url=f"https://www.timeanddate.com/eclipse/in/{country}",
+                summary=(
+                    f"🇵🇭 **PH Visibility:** ✅ Confirmed viewable in the Philippines on timeanddate.com.\n"
+                    f"Check exact local start/peak/end times in PHT on the interactive visibility map."
+                ),
+                published_at=now_utc,
+                extra={"domain": "timeanddate.com", "favicon": "https://www.google.com/s2/favicons?domain=timeanddate.com&sz=64"},
+            )
+        )
+
+    return items[:6]
+
+
 FETCHERS = {
     "rss": fetch_rss,
     "reddit": fetch_reddit,
@@ -810,6 +969,7 @@ FETCHERS = {
     "youtube": fetch_youtube,
     "bluesky": fetch_bluesky,
     "lemmy": fetch_lemmy,
+    "timeanddate_astronomy": fetch_timeanddate_astronomy,
 }
 
 
