@@ -39,6 +39,12 @@ jobs:
           LOCAL_NEWS_RSS: ${{ secrets.LOCAL_NEWS_RSS }}
           LOCAL_NEWS_KEYWORDS: ${{ secrets.LOCAL_NEWS_KEYWORDS }}
           HAZARD_NEWS_RSS: ${{ secrets.HAZARD_NEWS_RSS }}
+          CAMPUS_SITE_URL: ${{ secrets.CAMPUS_SITE_URL }}
+          CAMPUS_GNEWS_RSS: ${{ secrets.CAMPUS_GNEWS_RSS }}
+          CAMPUS_FB_UNI_RSS: ${{ secrets.CAMPUS_FB_UNI_RSS }}
+          CAMPUS_FB_CAMPUS_RSS: ${{ secrets.CAMPUS_FB_CAMPUS_RSS }}
+          CAMPUS_FB_COLLEGE_RSS: ${{ secrets.CAMPUS_FB_COLLEGE_RSS }}
+          CAMPUS_FB_ORG_RSS: ${{ secrets.CAMPUS_FB_ORG_RSS }}
         run: uv run python -m feedhub.runner --mode wave
 
       - name: Save FeedHub SQLite state

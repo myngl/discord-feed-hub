@@ -66,6 +66,44 @@ categories:
             name: "Rappler"
             url: "https://www.rappler.com/feed/"
 
+      - name: "campus-updates"
+        topic: "University, campus, college & student org announcements (suspensions auto-alert #hot-now)."
+        persona: "Campus Desk"
+        color: 0x0EA5E9
+        max_posts: 5
+        feeds:
+          - id: "campus-official-site"
+            type: "html_news"
+            name: "[UNIVERSITY] Official Website"
+            url: "${CAMPUS_SITE_URL}"
+            link_contains: "/news/"
+            hot_keywords: ["suspension", "no classes", "walang pasok", "advisory", "enrollment", "online class", "asynchronous"]
+          - id: "campus-gnews"
+            type: "rss"
+            name: "[UNIVERSITY] News Search"
+            url: "${CAMPUS_GNEWS_RSS}"
+            hot_keywords: ["suspension", "no classes", "walang pasok", "advisory", "enrollment"]
+          - id: "campus-fb-uni"
+            type: "rss"
+            name: "[UNIVERSITY] Facebook"
+            url: "${CAMPUS_FB_UNI_RSS}"
+            hot_keywords: ["suspension", "no classes", "walang pasok", "advisory", "enrollment", "online class", "asynchronous"]
+          - id: "campus-fb-campus"
+            type: "rss"
+            name: "[CAMPUS] Facebook"
+            url: "${CAMPUS_FB_CAMPUS_RSS}"
+            hot_keywords: ["suspension", "no classes", "walang pasok", "advisory", "enrollment", "online class", "asynchronous"]
+          - id: "campus-fb-college"
+            type: "rss"
+            name: "[COLLEGE] Facebook"
+            url: "${CAMPUS_FB_COLLEGE_RSS}"
+            hot_keywords: ["suspension", "no classes", "walang pasok", "advisory", "exam", "deadline", "enrollment"]
+          - id: "campus-fb-org"
+            type: "rss"
+            name: "[ORG] Facebook"
+            url: "${CAMPUS_FB_ORG_RSS}"
+            hot_keywords: ["general assembly", "registration", "deadline", "event", "seminar", "hackathon"]
+
       - name: "typhoon-and-quakes"
         topic: "PAGASA tropical cyclone advisories, weather alerts & USGS earthquakes."
         persona: "PH Hazard Watch"

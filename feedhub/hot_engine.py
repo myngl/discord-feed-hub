@@ -132,13 +132,14 @@ def evaluate_hot_candidates(
 
         db.record_rss_headline(item.feed_id, item.channel_name, item.title, item.url, now=now)
 
-        if matched_kw and item.channel_name == "typhoon-and-quakes":
+        if matched_kw and item.channel_name in ("typhoon-and-quakes", "campus-updates"):
             age_hours = (now - item.published_at.timestamp()) / 3600.0
-            if age_hours <= 6.0:
+            if age_hours <= 12.0:
+                label = "Campus Advisory" if item.channel_name == "campus-updates" else "PAGASA / Hazard alert"
                 candidates.append(
                     VelocityAlert(
                         item=item,
-                        reason=f"PAGASA / Hazard alert ('{matched_kw}')",
+                        reason=f"{label} ('{matched_kw}')",
                         velocity_per_hour=600.0,
                         spike_ratio=4.5,
                     )

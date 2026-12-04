@@ -11,6 +11,8 @@ from calendar import timegm
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from urllib.parse import urljoin
+
 import feedparser
 import httpx
 from bs4 import BeautifulSoup
@@ -954,8 +956,64 @@ async def fetch_timeanddate_astronomy(
     return items[:6]
 
 
+async def fetch_html_news(client: httpx.AsyncClient, feed: dict, channel_name: str, category_name: str) -> list[FeedItem]:
+    """Generic HTML news-listing scraper (configured via private env vars)."""
+    url_raw = (feed.get("url") or "").strip()
+    if not url_raw:
+        return []
+    link_contains = (feed.get("link_contains") or "/news/").lower()
+    hot_kw = tuple(feed.get("hot_keywords", []))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
+    resp = await client.get(url_raw, headers=headers, follow_redirects=True)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    base_url = str(resp.url)
+
+    items: list[FeedItem] = []
+    seen_urls: set[str] = set()
+    for heading in soup.select("h2, h3, h4, h5"):
+        a = heading.find("a", href=True) or heading.find_parent("a", href=True)
+        if not a:
+            continue
+        href = urljoin(base_url, a["href"].strip())
+        if link_contains and link_contains not in href.lower():
+            continue
+        if href in seen_urls:
+            continue
+        title = clean_text(heading.get_text(" ", strip=True), 220)
+        if len(title) < 18:
+            continue
+        seen_urls.add(href)
+
+        img_url = ""
+        parent_card = heading.find_parent(["article", "div"])
+        if parent_card:
+            img = parent_card.find("img", src=True)
+            if img:
+                img_url = urljoin(base_url, img["src"].strip())
+
+        items.append(
+            FeedItem(
+                feed_id=feed["id"],
+                source_name=feed.get("name", "Campus News"),
+                channel_name=channel_name,
+                category_name=category_name,
+                item_id=href[-120:],
+                title=title,
+                url=href,
+                image_url=img_url,
+                published_at=datetime.now(timezone.utc),
+                hot_keywords=hot_kw,
+            )
+        )
+        if len(items) >= 10:
+            break
+    return items
+
+
 FETCHERS = {
     "rss": fetch_rss,
+    "html_news": fetch_html_news,
     "reddit": fetch_reddit,
     "hackernews": fetch_hackernews,
     "github_trending": fetch_github_trending,
