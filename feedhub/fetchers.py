@@ -22,6 +22,12 @@ from feedhub.models import FeedItem
 USER_AGENT = "DiscordFeedHub/0.2 (+https://github.com/personal-feed-hub)"
 IMAGE_EXT_RE = re.compile(r"\.(png|jpe?g|gif|webp)(\?.*)?$", re.IGNORECASE)
 TAG_RE = re.compile(r"<[^>]+>")
+FEED_WATERMARK_RE = re.compile(r"\s*\(Feed generated with FetchRSS\s*\)\s*", re.IGNORECASE)
+DEAD_SOCIAL_POST_RE = re.compile(
+    r"(this content isn['’]t available right now|when this happens, it['’]s usually because the owner|"
+    r"log in or sign up to view|content not found)",
+    re.IGNORECASE,
+)
 REDDIT_SEM = asyncio.Semaphore(2)
 _REDDIT_OAUTH_TOKEN: tuple[str, float] | None = None
 
@@ -103,10 +109,14 @@ async def fetch_rss(client: httpx.AsyncClient, feed: dict, channel_name: str, ca
         if not title or not url:
             continue
         raw_summary = entry.get("summary") or entry.get("description") or ""
-        summary = clean_text(raw_summary, 320)
+        summary = FEED_WATERMARK_RE.sub("", clean_text(raw_summary, 340)).strip()
+        if DEAD_SOCIAL_POST_RE.search(f"{title} {summary}"):
+            continue
         # Replace generic social bridge titles like "Photos from Page's post" with first line of post body
         if summary and (title.lower().startswith("photos from ") or title.lower().endswith("'s post")):
-            first_line = clean_text(re.split(r"<br\s*/?>|\n", raw_summary, maxsplit=1)[0], 180)
+            first_line = FEED_WATERMARK_RE.sub(
+                "", clean_text(re.split(r"<br\s*/?>|\n", raw_summary, maxsplit=1)[0], 180)
+            ).strip()
             if len(first_line) >= 12:
                 title = first_line
         if must_contain:
@@ -991,13 +1001,7 @@ async def fetch_html_news(client: httpx.AsyncClient, feed: dict, channel_name: s
             continue
         seen_urls.add(href)
 
-        img_url = ""
-        parent_card = heading.find_parent(["article", "div"])
-        if parent_card:
-            img = parent_card.find("img", src=True)
-            if img:
-                img_url = urljoin(base_url, img["src"].strip())
-
+        # Let enricher.py fetch each article's real og:image instead of grabbing site header banners
         items.append(
             FeedItem(
                 feed_id=feed["id"],
@@ -1007,7 +1011,7 @@ async def fetch_html_news(client: httpx.AsyncClient, feed: dict, channel_name: s
                 item_id=href[-120:],
                 title=title,
                 url=href,
-                image_url=img_url,
+                image_url="",
                 published_at=datetime.now(timezone.utc),
                 hot_keywords=hot_kw,
             )
