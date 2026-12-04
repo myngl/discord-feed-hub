@@ -5,6 +5,12 @@ settings:
   timezone: "Asia/Manila"
   wave_hours: [8, 20]
   default_max_posts_per_wave: 4
+  sky_calendar:
+    enabled: true
+    channel: "astronomy"
+    thread_name: "📅 PH Sky Calendar (Upcoming Events)"
+    country: "philippines"
+    lookahead_days: 90
   hot_radar:
     enabled: true
     channel: "hot-now"
@@ -229,16 +235,11 @@ categories:
   - name: "🌌 SCIENCE & SPACE"
     channels:
       - name: "astronomy"
-        topic: "NASA APOD, upcoming PH-viewable sky events (timeanddate.com), NASA YouTube & space news."
+        topic: "NASA APOD, NASA YouTube & space news (see 📅 PH Sky Calendar thread for upcoming events)."
         persona: "Cosmos Feed"
         color: 0x6366F1
-        max_posts: 5
+        max_posts: 4
         feeds:
-          - id: "timeanddate-ph-astro"
-            type: "timeanddate_astronomy"
-            name: "Upcoming Sky Events (PH)"
-            country: "philippines"
-            lookahead_days: 30
           - id: "nasa-apod"
             type: "nasa_apod"
             name: "NASA APOD"

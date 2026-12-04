@@ -24,6 +24,7 @@ from feedhub.formatter import (
 )
 from feedhub.hot_engine import evaluate_hot_candidates
 from feedhub.models import FeedItem
+from feedhub.sky_calendar import sync_sky_calendar_thread
 
 
 def select_diverse_fresh(
@@ -185,6 +186,13 @@ async def run_wave(
                     await asyncio.sleep(0.35)
                 except Exception as exc:
                     errors.append(f"Post failed in #{ch_name}: {exc}")
+
+        # Sync living PH Sky Calendar thread inside #astronomy on full wave or #astronomy refresh
+        if (not only_channel or slugify_channel(only_channel) == "astronomy"):
+            try:
+                await sync_sky_calendar_thread(rest, config, dry_run=dry_run)
+            except Exception as exc:
+                errors.append(f"Sky calendar thread sync failed: {exc}")
 
         # Post unified daily digest when doing a full wave
         if not only_channel and digest_highlights:
