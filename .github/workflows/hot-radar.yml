@@ -1,0 +1,50 @@
+name: Hot Radar Velocity Watcher
+
+on:
+  schedule:
+    # Every 30 min during waking hours (07:00-23:30 Asia/Manila = 23:00-15:30 UTC)
+    - cron: "0,30 0-15,23 * * *"
+    # Hourly overnight (00:00-06:00 Asia/Manila = 16:00-22:00 UTC)
+    - cron: "0 16-22 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: feedhub-state
+  cancel-in-progress: false
+
+jobs:
+  hot-radar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore FeedHub SQLite state
+        uses: actions/cache/restore@v4
+        with:
+          path: state/feedhub.db
+          key: feedhub-db-${{ github.run_id }}
+          restore-keys: |
+            feedhub-db-
+
+      - name: Install dependencies
+        run: uv sync --frozen || uv sync
+
+      - name: Scan for high-velocity hot topics
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          LOCAL_NEWS_RSS: ${{ secrets.LOCAL_NEWS_RSS }}
+          LOCAL_NEWS_KEYWORDS: ${{ secrets.LOCAL_NEWS_KEYWORDS }}
+          HAZARD_NEWS_RSS: ${{ secrets.HAZARD_NEWS_RSS }}
+        run: uv run python -m feedhub.runner --mode hot
+
+      - name: Save FeedHub SQLite state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state/feedhub.db
+          key: feedhub-db-${{ github.run_id }}

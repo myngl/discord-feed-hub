@@ -1,0 +1,49 @@
+name: Scheduled Feed Waves (8 AM & 8 PM PH)
+
+on:
+  schedule:
+    # 00:00 UTC = 08:00 Asia/Manila | 12:00 UTC = 20:00 Asia/Manila
+    - cron: "0 0,12 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: feedhub-state
+  cancel-in-progress: false
+
+jobs:
+  run-wave:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore FeedHub SQLite state
+        uses: actions/cache/restore@v4
+        with:
+          path: state/feedhub.db
+          key: feedhub-db-${{ github.run_id }}
+          restore-keys: |
+            feedhub-db-
+
+      - name: Install dependencies
+        run: uv sync --frozen || uv sync
+
+      - name: Run 8AM/8PM feed wave
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          NASA_API_KEY: ${{ secrets.NASA_API_KEY }}
+          LOCAL_NEWS_RSS: ${{ secrets.LOCAL_NEWS_RSS }}
+          LOCAL_NEWS_KEYWORDS: ${{ secrets.LOCAL_NEWS_KEYWORDS }}
+          HAZARD_NEWS_RSS: ${{ secrets.HAZARD_NEWS_RSS }}
+        run: uv run python -m feedhub.runner --mode wave
+
+      - name: Save FeedHub SQLite state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state/feedhub.db
+          key: feedhub-db-${{ github.run_id }}

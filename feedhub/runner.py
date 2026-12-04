@@ -1,0 +1,382 @@
+"""Main CLI runner for scheduled waves (8AM/8PM), 30m Hot Radar, and server provisioning."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+
+from feedhub.config_store import ConfigStore, slugify_channel
+from feedhub.db import FeedDB
+from feedhub.discord_api import DiscordREST
+from feedhub.enricher import enrich_batch
+from feedhub.fetchers import USER_AGENT, fetch_feed
+from feedhub.formatter import (
+    avatar_for_persona,
+    build_digest_embed,
+    build_hot_alert_embed,
+    build_item_embed,
+)
+from feedhub.hot_engine import evaluate_hot_candidates
+from feedhub.models import FeedItem
+
+
+def select_diverse_fresh(
+    items: list[FeedItem],
+    db: FeedDB,
+    cap: int,
+) -> tuple[list[FeedItem], int]:
+    """Round-robin across feeds in a channel so high-score APIs don't starve RSS feeds."""
+    by_feed: dict[str, list[FeedItem]] = {}
+    dupes = 0
+    for it in items:
+        if db.is_seen(it.feed_id, it.item_id, it.url, it.title):
+            dupes += 1
+            continue
+        by_feed.setdefault(it.feed_id, []).append(it)
+
+    for bucket in by_feed.values():
+        bucket.sort(key=lambda x: (x.interactions, x.published_at.timestamp()), reverse=True)
+
+    # Order feeds by their top item's engagement/recency, then interleave round-robin
+    feed_order = sorted(
+        by_feed.keys(),
+        key=lambda fid: (by_feed[fid][0].interactions, by_feed[fid][0].published_at.timestamp()),
+        reverse=True,
+    )
+    selected: list[FeedItem] = []
+    idx = 0
+    while len(selected) < cap and feed_order:
+        progressed = False
+        for fid in list(feed_order):
+            bucket = by_feed[fid]
+            if idx < len(bucket):
+                selected.append(bucket[idx])
+                progressed = True
+                if len(selected) >= cap:
+                    break
+        if not progressed:
+            break
+        idx += 1
+    return selected, dupes
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+STATE_DIR = PROJECT_ROOT / "state"
+
+
+async def fetch_all_channels(
+    config: dict[str, Any],
+    only_channel: str | None = None,
+) -> tuple[dict[str, list[FeedItem]], list[str]]:
+    store = ConfigStore()
+    tasks: list[tuple[str, dict, asyncio.Task]] = []
+    target_slug = slugify_channel(only_channel) if only_channel else None
+
+    async with httpx.AsyncClient(
+        timeout=18.0,
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+    ) as client:
+        for cat_name, ch in store.iter_channels(config):
+            ch_name = slugify_channel(ch["name"])
+            if target_slug and ch_name != target_slug:
+                continue
+            for feed in ch.get("feeds", []):
+                tasks.append(
+                    (
+                        ch_name,
+                        feed,
+                        asyncio.create_task(fetch_feed(client, feed, ch_name, cat_name)),
+                    )
+                )
+
+        by_channel: dict[str, list[FeedItem]] = {}
+        errors: list[str] = []
+        for ch_name, _, task in tasks:
+            items, err = await task
+            if err:
+                errors.append(err)
+            if items:
+                by_channel.setdefault(ch_name, []).extend(items)
+
+    return by_channel, errors
+
+
+async def run_wave(
+    *,
+    config_path: Path | None = None,
+    db_path: Path | None = None,
+    only_channel: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    store = ConfigStore(config_path)
+    config = store.load()
+    db = FeedDB(db_path)
+    rest = DiscordREST()
+
+    settings = config.get("settings", {})
+    default_cap = int(settings.get("default_max_posts_per_wave", 4))
+    tz_name = settings.get("timezone", "Asia/Manila")
+
+    by_channel, errors = await fetch_all_channels(config, only_channel=only_channel)
+    total_fetched = sum(len(v) for v in by_channel.values())
+    total_posted = 0
+    total_dupes = 0
+    digest_highlights: list[FeedItem] = []
+    preview_lines: list[str] = []
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        webhooks = {} if dry_run else await rest.resolve_webhooks(client, STATE_DIR)
+
+        for _, ch in store.iter_channels(config):
+            ch_name = slugify_channel(ch["name"])
+            if only_channel and ch_name != slugify_channel(only_channel):
+                continue
+            items = by_channel.get(ch_name, [])
+            if not items:
+                continue
+
+            cap = int(ch.get("max_posts", default_cap))
+            fresh, dupes = select_diverse_fresh(items, db, cap)
+            total_dupes += dupes
+            if not fresh:
+                continue
+
+            # Enrich selected items concurrently with og:image banner + clean TL;DR
+            await enrich_batch(client, fresh)
+
+            digest_highlights.append(fresh[0])
+            color = int(ch.get("color", 0x3B82F6))
+            persona = ch.get("persona", "FeedBot")
+            avatar_url = avatar_for_persona(persona)
+            image_first = bool(ch.get("image_only", False))
+
+            if dry_run:
+                preview_lines.append(f"#{ch_name} ({persona}): {len(fresh)} new items")
+                for it in fresh[:2]:
+                    img_flag = "IMG" if it.image_url else "no-img"
+                    preview_lines.append(f"  - [{it.source_name}|{img_flag}] {it.title[:75]} :: {it.summary[:70]}")
+                total_posted += len(fresh)
+                continue
+
+            wh_url = webhooks.get(ch_name)
+            if not wh_url:
+                errors.append(f"No webhook found for #{ch_name}; run provision first.")
+                continue
+
+            for it in fresh:
+                embed = build_item_embed(it, color=color, image_first=image_first)
+                try:
+                    await rest.post_webhook(
+                        client,
+                        wh_url,
+                        username=persona,
+                        avatar_url=avatar_url,
+                        embeds=[embed],
+                    )
+                    db.mark_seen(it.feed_id, ch_name, it.item_id, it.url, it.title)
+                    total_posted += 1
+                    await asyncio.sleep(0.35)
+                except Exception as exc:
+                    errors.append(f"Post failed in #{ch_name}: {exc}")
+
+        # Post unified daily digest when doing a full wave
+        if not only_channel and digest_highlights:
+            digest_ch = store.find_role_channel("digest", config)
+            if digest_ch:
+                d_name = slugify_channel(digest_ch["name"])
+                digest_embed = build_digest_embed(
+                    digest_highlights,
+                    tz_name=tz_name,
+                    total_posted=total_posted,
+                    total_dupes=total_dupes,
+                )
+                if not dry_run and webhooks.get(d_name):
+                    d_persona = digest_ch.get("persona", "Daily Brief")
+                    try:
+                        await rest.post_webhook(
+                            client,
+                            webhooks[d_name],
+                            username=d_persona,
+                            avatar_url=avatar_for_persona(d_persona),
+                            embeds=[digest_embed],
+                        )
+                    except Exception as exc:
+                        errors.append(f"Digest post failed: {exc}")
+
+        # Post concise run summary to #bot-logs
+        duration = time.perf_counter() - t0
+        if not dry_run:
+            db.record_run("wave", duration, total_fetched, total_posted, total_dupes, 0, len(errors))
+            db.prune_old_state()
+            log_ch = store.find_role_channel("logs", config)
+            if log_ch and webhooks.get(slugify_channel(log_ch["name"])):
+                err_note = f"\nErrors ({len(errors)}): " + "; ".join(errors[:3]) if errors else ""
+                summary_embed = {
+                    "title": f"Wave Complete ({duration:.1f}s)",
+                    "description": (
+                        f"Fetched **{total_fetched}** · Posted **{total_posted}** · "
+                        f"Dupes skipped **{total_dupes}** · Errors **{len(errors)}**{err_note}"
+                    )[:3900],
+                    "color": 0x10B981 if not errors else 0xF59E0B,
+                }
+                l_persona = log_ch.get("persona", "FeedBot Ops")
+                try:
+                    await rest.post_webhook(
+                        client,
+                        webhooks[slugify_channel(log_ch["name"])],
+                        username=l_persona,
+                        avatar_url=avatar_for_persona(l_persona),
+                        embeds=[summary_embed],
+                    )
+                except Exception:
+                    pass
+
+    db.close()
+    return {
+        "mode": "wave",
+        "dry_run": dry_run,
+        "duration_sec": round(time.perf_counter() - t0, 2),
+        "fetched": total_fetched,
+        "posted": total_posted,
+        "skipped_dupes": total_dupes,
+        "errors": errors,
+        "preview": preview_lines,
+    }
+
+
+async def run_hot_radar(
+    *,
+    config_path: Path | None = None,
+    db_path: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    store = ConfigStore(config_path)
+    config = store.load()
+    db = FeedDB(db_path)
+    rest = DiscordREST()
+
+    hot_cfg = config.get("settings", {}).get("hot_radar", {})
+    if not hot_cfg.get("enabled", True):
+        db.close()
+        return {"mode": "hot", "enabled": False, "promoted": 0}
+
+    by_channel, errors = await fetch_all_channels(config)
+    all_items = [it for items in by_channel.values() for it in items]
+
+    alerts = evaluate_hot_candidates(
+        all_items,
+        db,
+        spike_multiplier=float(hot_cfg.get("spike_multiplier", 3.0)),
+        min_interactions=int(hot_cfg.get("min_interactions", 120)),
+        rss_cluster_min_outlets=int(hot_cfg.get("rss_cluster_min_outlets", 3)),
+        rss_cluster_window_hours=int(hot_cfg.get("rss_cluster_window_hours", 2)),
+        max_alerts=int(hot_cfg.get("max_alerts_per_run", 3)),
+    )
+
+    hot_channel_name = slugify_channel(hot_cfg.get("channel", "hot-now"))
+    promoted = 0
+    preview_lines: list[str] = []
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        webhooks = {} if dry_run else await rest.resolve_webhooks(client, STATE_DIR)
+        wh_url = webhooks.get(hot_channel_name)
+        if alerts:
+            await enrich_batch(client, [a.item for a in alerts])
+
+        for alert in alerts:
+            item_key = f"{alert.item.feed_id}:{alert.item.item_id}"
+            if dry_run:
+                preview_lines.append(
+                    f"🔥 [{alert.item.channel_name}] {alert.item.title[:85]} ({alert.reason})"
+                )
+                promoted += 1
+                continue
+
+            if not wh_url:
+                errors.append(f"No webhook found for #{hot_channel_name}")
+                break
+
+            embed = build_hot_alert_embed(alert)
+            try:
+                await rest.post_webhook(
+                    client,
+                    wh_url,
+                    username="Hot Radar",
+                    avatar_url=avatar_for_persona("Hot Radar"),
+                    embeds=[embed],
+                )
+                db.mark_hot_alerted(
+                    item_key,
+                    alert.item.title,
+                    alert.item.channel_name,
+                    alert.reason,
+                    alert.velocity_per_hour,
+                )
+                promoted += 1
+                await asyncio.sleep(0.35)
+            except Exception as exc:
+                errors.append(f"Hot alert post failed: {exc}")
+
+    duration = time.perf_counter() - t0
+    if not dry_run:
+        db.record_run("hot", duration, len(all_items), 0, 0, promoted, len(errors))
+    db.close()
+
+    return {
+        "mode": "hot",
+        "dry_run": dry_run,
+        "duration_sec": round(duration, 2),
+        "scanned": len(all_items),
+        "promoted": promoted,
+        "errors": errors,
+        "preview": preview_lines,
+    }
+
+
+def main() -> int:
+    load_dotenv(PROJECT_ROOT / ".env")
+    parser = argparse.ArgumentParser(description="Discord Feed Hub Runner")
+    parser.add_argument("--mode", choices=["wave", "hot", "provision"], required=True)
+    parser.add_argument("--channel", default=None, help="Limit wave to a single channel name")
+    parser.add_argument("--dry-run", action="store_true", help="Fetch and evaluate without posting to Discord")
+    args = parser.parse_args()
+
+    if args.mode == "provision":
+        store = ConfigStore()
+        rest = DiscordREST()
+        _, _, logs = asyncio.run(rest.provision_from_config(store.load(), STATE_DIR, dry_run=args.dry_run))
+        for line in logs:
+            print(line)
+        return 0
+
+    if args.mode == "wave":
+        res = asyncio.run(run_wave(only_channel=args.channel, dry_run=args.dry_run))
+    else:
+        res = asyncio.run(run_hot_radar(dry_run=args.dry_run))
+
+    print(
+        f"[{res['mode'].upper()}] done in {res['duration_sec']}s | "
+        + (
+            f"fetched={res['fetched']} posted={res['posted']} dupes={res['skipped_dupes']}"
+            if res["mode"] == "wave"
+            else f"scanned={res['scanned']} hot_promoted={res['promoted']}"
+        )
+        + f" | errors={len(res['errors'])}"
+    )
+    for line in res.get("preview", []):
+        print(line)
+    for err in res.get("errors", [])[:10]:
+        print(f"WARN: {err}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

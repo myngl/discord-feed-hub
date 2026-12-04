@@ -1,0 +1,506 @@
+# Discord Feed Hub — Declarative Server & Feed Blueprint
+# Edit directly OR modify live via Discord slash commands (/add-game, /add-topic, /add-feed).
+
+settings:
+  timezone: "Asia/Manila"
+  wave_hours: [8, 20]
+  default_max_posts_per_wave: 4
+  hot_radar:
+    enabled: true
+    channel: "hot-now"
+    spike_multiplier: 3.0       # Trigger when velocity >= 3.0x source rolling baseline
+    min_interactions: 120       # Floor so tiny random posts don't false-alarm
+    max_alerts_per_run: 3
+    rss_cluster_min_outlets: 3  # Trigger RSS spike if >= 3 outlets cover same topic within 2h
+    rss_cluster_window_hours: 2
+
+categories:
+  - name: "🔥 BRIEFINGS & HOT"
+    channels:
+      - name: "hot-now"
+        topic: "Auto-promoted breaking topics & high-velocity spikes across all feeds (Notify ON)."
+        persona: "Hot Radar"
+        color: 0xEF4444
+        role: "hot"
+        feeds: []
+      - name: "daily-digest"
+        topic: "8 AM & 8 PM curated top highlights across every category (Notify ON)."
+        persona: "Daily Brief"
+        color: 0x3B82F6
+        role: "digest"
+        feeds: []
+
+  - name: "📰 NEWS"
+    channels:
+      - name: "local-national"
+        topic: "Local and national news headlines."
+        persona: "Local Desk"
+        color: 0xF59E0B
+        max_posts: 5
+        feeds:
+          - id: "gnews-local"
+            type: "rss"
+            name: "Local Regional News"
+            url: "${LOCAL_NEWS_RSS}"
+            must_contain_env: "LOCAL_NEWS_KEYWORDS"
+          - id: "gma-news"
+            type: "rss"
+            name: "GMA News"
+            url: "https://data.gmanetwork.com/gno/rss/news/feed.xml"
+          - id: "inquirer-ph"
+            type: "rss"
+            name: "Inquirer.net"
+            url: "https://newsinfo.inquirer.net/feed"
+          - id: "philstar-headlines"
+            type: "rss"
+            name: "Philstar"
+            url: "https://www.philstar.com/rss/headlines"
+          - id: "rappler-ph"
+            type: "rss"
+            name: "Rappler"
+            url: "https://www.rappler.com/feed/"
+
+      - name: "typhoon-and-quakes"
+        topic: "PAGASA tropical cyclone advisories, weather alerts & USGS earthquakes."
+        persona: "PH Hazard Watch"
+        color: 0xDC2626
+        max_posts: 4
+        hot_eligible: true
+        feeds:
+          - id: "usgs-ph-quakes"
+            type: "usgs_quakes"
+            name: "PH Earthquake Monitor (M4.5+)"
+            min_magnitude: 4.5
+            min_lat: 4.5
+            max_lat: 21.5
+            min_lon: 116.0
+            max_lon: 127.5
+          - id: "gnews-pagasa"
+            type: "rss"
+            name: "PAGASA Typhoon & Weather Alerts"
+            url: "${HAZARD_NEWS_RSS:-https://news.google.com/rss/search?q=PAGASA+(typhoon+OR+storm+signal)+Philippines+when:2d&hl=en-PH&gl=PH&ceid=PH:en}"
+            hot_keywords: ["signal no.", "super typhoon", "typhoon", "tropical cyclone", "evacuation"]
+
+      - name: "world-news"
+        topic: "Global breaking news and international affairs (cross-outlet deduped)."
+        persona: "World Desk"
+        color: 0x0EA5E9
+        max_posts: 4
+        feeds:
+          - id: "bbc-world"
+            type: "rss"
+            name: "BBC World"
+            url: "https://feeds.bbci.co.uk/news/world/rss.xml"
+          - id: "aljazeera-world"
+            type: "rss"
+            name: "Al Jazeera"
+            url: "https://www.aljazeera.com/xml/rss/all.xml"
+          - id: "npr-world"
+            type: "rss"
+            name: "NPR World"
+            url: "https://feeds.npr.org/1004/rss.xml"
+          - id: "reddit-worldnews"
+            type: "reddit"
+            name: "r/worldnews"
+            subreddit: "worldnews"
+            min_score: 1500
+
+  - name: "💻 TECH & CYBER"
+    channels:
+      - name: "tech-general"
+        topic: "Hacker News, software engineering, hardware, YouTube & Bluesky tech feeds."
+        persona: "Tech Wire"
+        color: 0x10B981
+        max_posts: 4
+        feeds:
+          - id: "hn-top"
+            type: "hackernews"
+            name: "Hacker News"
+            min_score: 180
+          - id: "ars-technica"
+            type: "rss"
+            name: "Ars Technica"
+            url: "https://feeds.arstechnica.com/arstechnica/technology-lab"
+          - id: "bsky-theverge"
+            type: "bluesky"
+            name: "The Verge (Bluesky)"
+            actor: "theverge.com"
+            min_score: 15
+          - id: "yt-fireship"
+            type: "youtube"
+            name: "Fireship (YouTube)"
+            channel_id: "UCsBjURrPoezykLs9EqgamOA"
+
+      - name: "ai-breakthroughs"
+        topic: "AI model releases, open-weights drops, HuggingFace papers & YouTube research."
+        persona: "AI Radar"
+        color: 0x8B5CF6
+        max_posts: 4
+        feeds:
+          - id: "hf-daily-papers"
+            type: "hf_papers"
+            name: "HuggingFace Daily Papers"
+            min_score: 20
+          - id: "reddit-localllama"
+            type: "reddit"
+            name: "r/LocalLLaMA"
+            subreddit: "LocalLLaMA"
+            min_score: 250
+          - id: "yt-twominutepapers"
+            type: "youtube"
+            name: "Two Minute Papers (YouTube)"
+            channel_id: "UCbfYPyITQ-7l4upoX8nvctg"
+          - id: "openai-blog"
+            type: "rss"
+            name: "OpenAI News"
+            url: "https://openai.com/news/rss.xml"
+
+      - name: "cyber-and-vulns"
+        topic: "Zero-days, CISA KEV advisories, CVEs, Bluesky & security research."
+        persona: "Sec Intel"
+        color: 0xF43F5E
+        max_posts: 4
+        feeds:
+          - id: "cisa-kev"
+            type: "cisa_kev"
+            name: "CISA Known Exploited Vulns"
+          - id: "bleepingcomputer"
+            type: "rss"
+            name: "BleepingComputer"
+            url: "https://www.bleepingcomputer.com/feed/"
+          - id: "bsky-bleeping"
+            type: "bluesky"
+            name: "BleepingComputer (Bluesky)"
+            actor: "bleepingcomputer.com"
+            min_score: 10
+          - id: "thehackernews"
+            type: "rss"
+            name: "The Hacker News"
+            url: "https://feeds.feedburner.com/TheHackersNews"
+
+      - name: "scene-and-piracy"
+        topic: "Piracy, DRM, preservation, and popular community threads (Reddit, Lemmy & TorrentFreak)."
+        persona: "Scene Wire"
+        color: 0xA855F7
+        max_posts: 4
+        feeds:
+          - id: "torrentfreak"
+            type: "rss"
+            name: "TorrentFreak"
+            url: "https://torrentfreak.com/feed/"
+          - id: "lemmy-piracy"
+            type: "lemmy"
+            name: "Lemmy c/piracy"
+            instance: "lemmy.dbzer0.com"
+            community: "piracy"
+            min_score: 15
+          - id: "reddit-piracy"
+            type: "reddit"
+            name: "r/Piracy"
+            subreddit: "Piracy"
+            min_score: 250
+          - id: "reddit-crackwatch"
+            type: "reddit"
+            name: "r/CrackWatch"
+            subreddit: "CrackWatch"
+            min_score: 150
+          - id: "reddit-fmhy"
+            type: "reddit"
+            name: "r/FREEMEDIAHECKYEAH"
+            subreddit: "FREEMEDIAHECKYEAH"
+            min_score: 100
+
+      - name: "github-and-oss"
+        topic: "Daily GitHub Trending repositories and standout open-source / self-hosted tools."
+        persona: "Repo Radar"
+        color: 0x14B8A6
+        max_posts: 4
+        feeds:
+          - id: "github-trending"
+            type: "github_trending"
+            name: "GitHub Trending"
+            since: "daily"
+          - id: "reddit-selfhosted"
+            type: "reddit"
+            name: "r/selfhosted"
+            subreddit: "selfhosted"
+            min_score: 250
+
+  - name: "🌌 SCIENCE & SPACE"
+    channels:
+      - name: "astronomy"
+        topic: "Daily NASA Astronomy Picture of the Day, NASA YouTube, JWST/ESA discoveries & launches."
+        persona: "Cosmos Feed"
+        color: 0x6366F1
+        max_posts: 4
+        feeds:
+          - id: "nasa-apod"
+            type: "nasa_apod"
+            name: "NASA APOD"
+          - id: "spaceflight-news"
+            type: "spaceflight_news"
+            name: "Spaceflight News"
+          - id: "yt-nasa"
+            type: "youtube"
+            name: "NASA (YouTube)"
+            channel_id: "UCLA_DiR1FfKNvjuUpBHmylQ"
+          - id: "reddit-space"
+            type: "reddit"
+            name: "r/space"
+            subreddit: "space"
+            min_score: 1200
+
+      - name: "science-and-discoveries"
+        topic: "Physics, engineering, biology, and major scientific breakthroughs."
+        persona: "Science Desk"
+        color: 0x06B6D4
+        max_posts: 3
+        feeds:
+          - id: "phys-org"
+            type: "rss"
+            name: "Phys.org"
+            url: "https://phys.org/rss-feed/breaking/"
+          - id: "reddit-science"
+            type: "reddit"
+            name: "r/science"
+            subreddit: "science"
+            min_score: 2000
+
+  - name: "🎮 GAMES"
+    dynamic_games_category: true
+    channels:
+      - name: "gaming-trending"
+        topic: "General gaming news, Bluesky gaming reporters, trailers & industry trends."
+        persona: "Game Pulse"
+        color: 0x22C55E
+        max_posts: 4
+        feeds:
+          - id: "bsky-gematsu"
+            type: "bluesky"
+            name: "Gematsu (Bluesky)"
+            actor: "gematsu.com"
+            min_score: 20
+          - id: "bsky-schreier"
+            type: "bluesky"
+            name: "Jason Schreier (Bluesky)"
+            actor: "jasonschreier.bsky.social"
+            min_score: 50
+          - id: "gematsu"
+            type: "rss"
+            name: "Gematsu"
+            url: "https://www.gematsu.com/feed"
+          - id: "pcgamer"
+            type: "rss"
+            name: "PC Gamer"
+            url: "https://www.pcgamer.com/rss/"
+
+      - name: "freebies-and-deals"
+        topic: "Free games (Epic, Steam 100% off, GOG), Wario64 Bluesky & top deals."
+        persona: "Loot Finder"
+        color: 0xEAB308
+        max_posts: 4
+        feeds:
+          - id: "bsky-wario64"
+            type: "bluesky"
+            name: "Wario64 (Bluesky)"
+            actor: "wario64.bsky.social"
+            min_score: 15
+          - id: "reddit-freegames"
+            type: "reddit"
+            name: "r/FreeGameFindings"
+            subreddit: "FreeGameFindings"
+            min_score: 150
+
+      - name: "zzz"
+        topic: "Zenless Zone Zero — leaks, discussions, official YouTube trailers & redeem codes."
+        persona: "ZZZ Watch"
+        color: 0xF97316
+        max_posts: 4
+        game: true
+        feeds:
+          - id: "reddit-zzz-leaks"
+            type: "reddit"
+            name: "r/Zenlesszonezeroleaks_"
+            subreddit: "Zenlesszonezeroleaks_"
+            min_score: 100
+            hot_keywords: ["drip", "kit", "banner", "redeem", "code", "beta", "version"]
+          - id: "reddit-zzz-discussion"
+            type: "reddit"
+            name: "r/ZZZ_Discussion"
+            subreddit: "ZZZ_Discussion"
+            min_score: 80
+            hot_keywords: ["patch", "banner", "redeem", "code", "buff", "nerf"]
+          - id: "reddit-zzz"
+            type: "reddit"
+            name: "r/ZZZ_Official"
+            subreddit: "ZZZ_Official"
+            min_score: 250
+            exclude_flairs: ["Non-original Art", "Original Content", "Cosplay", "Meme / Fluff"]
+            hot_keywords: ["redeem", "code", "polychrome", "drip marketing", "special program", "livestream"]
+          - id: "yt-zzz"
+            type: "youtube"
+            name: "Zenless Zone Zero (YouTube)"
+            channel_id: "UC2SpC8rL9LaeQriE4YNdyzA"
+          - id: "gnews-zzz"
+            type: "rss"
+            name: "ZZZ News & Codes"
+            url: "https://news.google.com/rss/search?q=%22Zenless+Zone+Zero%22+(update+OR+codes+OR+banner+OR+character)+when:3d&hl=en-US&gl=US&ceid=US:en"
+            must_contain: ["zenless zone zero", "zzz"]
+
+      - name: "genshin"
+        topic: "Genshin Impact — updates, official YouTube trailers, primogem codes & discussions."
+        persona: "Genshin Watch"
+        color: 0x38BDF8
+        max_posts: 4
+        game: true
+        feeds:
+          - id: "reddit-genshin"
+            type: "reddit"
+            name: "r/Genshin_Impact"
+            subreddit: "Genshin_Impact"
+            min_score: 300
+            exclude_flairs: ["OC", "Cosplay", "Fluff", "Non-OC Fanart"]
+            hot_keywords: ["redeem", "primogem", "code", "special program", "drip marketing", "version"]
+          - id: "yt-genshin"
+            type: "youtube"
+            name: "Genshin Impact (YouTube)"
+            channel_id: "UCiS882YPwZt1NfaM0gR0D9Q"
+          - id: "gnews-genshin"
+            type: "rss"
+            name: "Genshin News & Codes"
+            url: "https://news.google.com/rss/search?q=%22Genshin+Impact%22+(codes+OR+update+OR+banner+OR+livestream)+when:3d&hl=en-US&gl=US&ceid=US:en"
+            must_contain: ["genshin impact", "genshin"]
+
+      - name: "valorant"
+        topic: "Valorant — Riot patch notes, official YouTube, VCT esports & competitive discussions."
+        persona: "Valorant Watch"
+        color: 0xFB7185
+        max_posts: 4
+        game: true
+        feeds:
+          - id: "reddit-valcomp"
+            type: "reddit"
+            name: "r/ValorantCompetitive"
+            subreddit: "ValorantCompetitive"
+            min_score: 120
+            hot_keywords: ["patch", "vct", "roster", "agent", "map", "masters", "champions"]
+          - id: "reddit-valorant"
+            type: "reddit"
+            name: "r/VALORANT"
+            subreddit: "VALORANT"
+            min_score: 250
+            hot_keywords: ["patch notes", "new agent", "new map", "bundle", "vct"]
+          - id: "yt-valorant"
+            type: "youtube"
+            name: "VALORANT (YouTube)"
+            channel_id: "UC8CX0LD98EDXl4UYX1MDCXg"
+          - id: "vlr-news"
+            type: "rss"
+            name: "VLR.gg Esports"
+            url: "https://www.vlr.gg/rss"
+
+  - name: "🎌 ANIME & MANGA"
+    channels:
+      - name: "anime-and-manga"
+        topic: "Anime announcements, Crunchyroll PVs, Bluesky ANN, AniList trending & manga."
+        persona: "Otaku Wire"
+        color: 0xEC4899
+        max_posts: 5
+        feeds:
+          - id: "ann-news"
+            type: "rss"
+            name: "Anime News Network"
+            url: "https://www.animenewsnetwork.com/all/rss.xml"
+          - id: "bsky-ann"
+            type: "bluesky"
+            name: "ANN (Bluesky)"
+            actor: "animenewsnetwork.com"
+            min_score: 10
+          - id: "yt-crunchyroll"
+            type: "youtube"
+            name: "Crunchyroll (YouTube)"
+            channel_id: "UC6pGDc4bFGD1_36IKv3FnYg"
+          - id: "anilist-trending"
+            type: "anilist_trending"
+            name: "AniList Trending"
+          - id: "reddit-anime"
+            type: "reddit"
+            name: "r/anime"
+            subreddit: "anime"
+            min_score: 400
+          - id: "reddit-manga"
+            type: "reddit"
+            name: "r/manga"
+            subreddit: "manga"
+            min_score: 350
+
+  - name: "🎭 CULTURE & MEMES"
+    channels:
+      - name: "memes"
+        topic: "High-upvote visual memes — image-first, zero reposts."
+        persona: "Meme Dealer"
+        color: 0xFACC15
+        max_posts: 5
+        image_only: true
+        feeds:
+          - id: "reddit-memes"
+            type: "reddit"
+            name: "r/memes"
+            subreddit: "memes"
+            min_score: 4000
+            image_only: true
+          - id: "reddit-dankmemes"
+            type: "reddit"
+            name: "r/dankmemes"
+            subreddit: "dankmemes"
+            min_score: 3000
+            image_only: true
+          - id: "reddit-prog-humor"
+            type: "reddit"
+            name: "r/ProgrammerHumor"
+            subreddit: "ProgrammerHumor"
+            min_score: 2000
+            image_only: true
+
+      - name: "pop-culture-trends"
+        topic: "Viral internet culture, Google Trends PH/Global spikes & OutOfTheLoop explainers."
+        persona: "Culture Pulse"
+        color: 0x2DD4BF
+        max_posts: 4
+        feeds:
+          - id: "gtrends-ph"
+            type: "google_trends"
+            name: "Google Trends (PH)"
+            geo: "PH"
+          - id: "reddit-ootl"
+            type: "reddit"
+            name: "r/OutOfTheLoop"
+            subreddit: "OutOfTheLoop"
+            min_score: 200
+          - id: "reddit-popculture"
+            type: "reddit"
+            name: "r/PopCultureChat"
+            subreddit: "popculturechat"
+            min_score: 400
+
+  - name: "🤖 CONTROL ROOM"
+    channels:
+      - name: "bot-commands"
+        topic: "Run /add-game, /add-topic, /add-feed, /remove-channel, /refresh-now, /status."
+        persona: "FeedBot"
+        color: 0x94A3B8
+        role: "commands"
+        webhook: false
+        feeds: []
+      - name: "saved-bookmarks"
+        topic: "React with 🔖 on any post anywhere in the server to save it here."
+        persona: "Bookmark Vault"
+        color: 0xF59E0B
+        role: "bookmarks"
+        feeds: []
+      - name: "bot-logs"
+        topic: "Silent wave summaries, velocity peaks, and feed health logs."
+        persona: "FeedBot Ops"
+        color: 0x64748B
+        role: "logs"
+        feeds: []
