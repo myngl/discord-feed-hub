@@ -62,9 +62,27 @@ class FeedHubBot(discord.Client):
             hours = cfg.get("settings", {}).get("wave_hours", [8, 20])
             hour_str = ",".join(str(int(h)) for h in hours)
             self.scheduler = AsyncIOScheduler(timezone=tz)
-            self.scheduler.add_job(run_wave, CronTrigger(hour=hour_str, minute=0))
-            self.scheduler.add_job(run_hot_radar, CronTrigger(hour="7-23", minute="0,30"))
-            self.scheduler.add_job(run_hot_radar, CronTrigger(hour="0-6", minute="0"))
+            self.scheduler.add_job(
+                run_wave,
+                CronTrigger(hour=hour_str, minute=0, timezone=tz),
+                misfire_grace_time=3600,
+                coalesce=True,
+                max_instances=1,
+            )
+            self.scheduler.add_job(
+                run_hot_radar,
+                CronTrigger(hour="7-23", minute="15,45", timezone=tz),
+                misfire_grace_time=600,
+                coalesce=True,
+                max_instances=1,
+            )
+            self.scheduler.add_job(
+                run_hot_radar,
+                CronTrigger(hour="0-6", minute=15, timezone=tz),
+                misfire_grace_time=600,
+                coalesce=True,
+                max_instances=1,
+            )
             self.scheduler.start()
 
     async def on_ready(self) -> None:

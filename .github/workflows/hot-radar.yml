@@ -2,10 +2,11 @@ name: Hot Radar Velocity Watcher
 
 on:
   schedule:
-    # Every 30 min during waking hours (07:00-23:30 Asia/Manila = 23:00-15:30 UTC)
-    - cron: "0,30 0-15,23 * * *"
-    # Hourly overnight (00:00-06:00 Asia/Manila = 16:00-22:00 UTC)
-    - cron: "0 16-22 * * *"
+    # Off-peak odd minutes avoid GitHub Actions :00/:30 congestion
+    # Every 30 min during waking hours (07:13-23:43 Asia/Manila = 23:13-15:43 UTC)
+    - cron: "13,43 0-15,23 * * *"
+    # Hourly overnight (00:13-06:13 Asia/Manila = 16:13-22:13 UTC)
+    - cron: "13 16-22 * * *"
   workflow_dispatch:
 
 concurrency:

@@ -2,8 +2,9 @@ name: Scheduled Feed Waves (8 AM & 8 PM PH)
 
 on:
   schedule:
-    # 00:00 UTC = 08:00 Asia/Manila | 12:00 UTC = 20:00 Asia/Manila
-    - cron: "0 0,12 * * *"
+    # Off-peak odd minute avoids GitHub Actions :00 UTC congestion
+    # 00:07 UTC = 08:07 Asia/Manila | 12:07 UTC = 20:07 Asia/Manila
+    - cron: "7 0,12 * * *"
   workflow_dispatch:
 
 concurrency:

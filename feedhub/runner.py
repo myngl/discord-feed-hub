@@ -12,8 +12,8 @@ import httpx
 from dotenv import load_dotenv
 
 from feedhub.config_store import ConfigStore, slugify_channel
-from feedhub.db import FeedDB
-from feedhub.discord_api import DiscordREST
+from feedhub.db import FeedDB, canonicalize_url, normalize_title_hash
+from feedhub.discord_api import API_BASE, DiscordREST
 from feedhub.enricher import enrich_batch
 from feedhub.fetchers import USER_AGENT, fetch_feed
 from feedhub.formatter import (
@@ -27,16 +27,87 @@ from feedhub.models import FeedItem
 from feedhub.sky_calendar import sync_sky_calendar_thread
 
 
+async def fetch_recent_discord_keys(
+    client: httpx.AsyncClient,
+    rest: DiscordREST,
+    channel_id: str,
+    limit: int = 25,
+) -> tuple[set[str], set[str], float | None]:
+    """Read recent embed URLs, title hashes, and newest timestamp from a Discord channel for cross-runner dedupe."""
+    urls: set[str] = set()
+    title_hashes: set[str] = set()
+    newest_ts: float | None = None
+    if not rest.bot_token or not channel_id:
+        return urls, title_hashes, newest_ts
+    try:
+        resp = await rest._request_with_retry(
+            client,
+            "GET",
+            f"{API_BASE}/channels/{channel_id}/messages?limit={limit}",
+            headers=rest._auth_headers(),
+        )
+        msgs = resp.json()
+        for m in msgs:
+            ts_str = m.get("timestamp")
+            if ts_str and newest_ts is None:
+                try:
+                    from datetime import datetime
+                    newest_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    pass
+            for emb in m.get("embeds", []):
+                if emb.get("url"):
+                    urls.add(canonicalize_url(emb["url"]))
+                if emb.get("title"):
+                    raw_t = emb["title"]
+                    if "] " in raw_t[:30]:
+                        raw_t = raw_t.split("] ", 1)[1]
+                    title_hashes.add(normalize_title_hash(raw_t))
+    except Exception:
+        pass
+    return urls, title_hashes, newest_ts
+
+
+async def resolve_channel_ids(
+    client: httpx.AsyncClient,
+    rest: DiscordREST,
+) -> dict[str, str]:
+    if not rest.bot_token or not rest.guild_id:
+        return {}
+    try:
+        resp = await rest._request_with_retry(
+            client,
+            "GET",
+            f"{API_BASE}/guilds/{rest.guild_id}/channels",
+            headers=rest._auth_headers(),
+        )
+        return {
+            c["name"].strip().lower(): c["id"]
+            for c in resp.json()
+            if c.get("type") == 0
+        }
+    except Exception:
+        return {}
+
+
 def select_diverse_fresh(
     items: list[FeedItem],
     db: FeedDB,
     cap: int,
+    extra_urls: set[str] | None = None,
+    extra_title_hashes: set[str] | None = None,
 ) -> tuple[list[FeedItem], int]:
     """Round-robin across feeds in a channel so high-score APIs don't starve RSS feeds."""
     by_feed: dict[str, list[FeedItem]] = {}
     dupes = 0
+    seen_urls = extra_urls or set()
+    seen_hashes = extra_title_hashes or set()
     for it in items:
-        if db.is_seen(it.feed_id, it.item_id, it.url, it.title):
+        if (
+            db.is_seen(it.feed_id, it.item_id, it.url, it.title)
+            or canonicalize_url(it.url) in seen_urls
+            or normalize_title_hash(it.title) in seen_hashes
+        ):
             dupes += 1
             continue
         by_feed.setdefault(it.feed_id, []).append(it)
@@ -134,6 +205,7 @@ async def run_wave(
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         webhooks = {} if dry_run else await rest.resolve_webhooks(client, STATE_DIR)
+        channel_ids = {} if dry_run else await resolve_channel_ids(client, rest)
 
         for _, ch in store.iter_channels(config):
             ch_name = slugify_channel(ch["name"])
@@ -143,8 +215,17 @@ async def run_wave(
             if not items:
                 continue
 
+            extra_urls: set[str] = set()
+            extra_hashes: set[str] = set()
+            if not dry_run and channel_ids.get(ch_name):
+                extra_urls, extra_hashes, _ = await fetch_recent_discord_keys(
+                    client, rest, channel_ids[ch_name], limit=25
+                )
+
             cap = int(ch.get("max_posts", default_cap))
-            fresh, dupes = select_diverse_fresh(items, db, cap)
+            fresh, dupes = select_diverse_fresh(
+                items, db, cap, extra_urls=extra_urls, extra_title_hashes=extra_hashes
+            )
             total_dupes += dupes
             if not fresh:
                 continue
@@ -194,18 +275,23 @@ async def run_wave(
             except Exception as exc:
                 errors.append(f"Sky calendar thread sync failed: {exc}")
 
-        # Post unified daily digest when doing a full wave
+        # Post unified daily digest when doing a full wave (skip if another runner posted one <3h ago)
         if not only_channel and digest_highlights:
             digest_ch = store.find_role_channel("digest", config)
             if digest_ch:
                 d_name = slugify_channel(digest_ch["name"])
+                recently_digested = False
+                if not dry_run and channel_ids.get(d_name):
+                    _, _, newest_d_ts = await fetch_recent_discord_keys(client, rest, channel_ids[d_name], limit=3)
+                    if newest_d_ts and (time.time() - newest_d_ts) < 3 * 3600:
+                        recently_digested = True
                 digest_embed = build_digest_embed(
                     digest_highlights,
                     tz_name=tz_name,
                     total_posted=total_posted,
                     total_dupes=total_dupes,
                 )
-                if not dry_run and webhooks.get(d_name):
+                if not dry_run and not recently_digested and webhooks.get(d_name):
                     d_persona = digest_ch.get("persona", "Daily Brief")
                     try:
                         await rest.post_webhook(
@@ -295,7 +381,20 @@ async def run_hot_radar(
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         webhooks = {} if dry_run else await rest.resolve_webhooks(client, STATE_DIR)
+        channel_ids = {} if dry_run else await resolve_channel_ids(client, rest)
+        hot_urls: set[str] = set()
+        hot_hashes: set[str] = set()
+        if not dry_run and channel_ids.get(hot_channel_name):
+            hot_urls, hot_hashes, _ = await fetch_recent_discord_keys(
+                client, rest, channel_ids[hot_channel_name], limit=30
+            )
         wh_url = webhooks.get(hot_channel_name)
+        alerts = [
+            a
+            for a in alerts
+            if canonicalize_url(a.item.url) not in hot_urls
+            and normalize_title_hash(a.item.title) not in hot_hashes
+        ]
         if alerts:
             await enrich_batch(client, [a.item for a in alerts])
 
