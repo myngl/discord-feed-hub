@@ -102,7 +102,13 @@ async def fetch_rss(client: httpx.AsyncClient, feed: dict, channel_name: str, ca
         url = (entry.get("link") or "").strip()
         if not title or not url:
             continue
-        summary = clean_text(entry.get("summary") or entry.get("description") or "", 300)
+        raw_summary = entry.get("summary") or entry.get("description") or ""
+        summary = clean_text(raw_summary, 320)
+        # Replace generic social bridge titles like "Photos from Page's post" with first line of post body
+        if summary and (title.lower().startswith("photos from ") or title.lower().endswith("'s post")):
+            first_line = clean_text(re.split(r"<br\s*/?>|\n", raw_summary, maxsplit=1)[0], 180)
+            if len(first_line) >= 12:
+                title = first_line
         if must_contain:
             haystack = f"{title} {summary}".lower()
             if not any(k in haystack for k in must_contain):
