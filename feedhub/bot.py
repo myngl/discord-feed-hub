@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import discord
@@ -328,8 +331,21 @@ class FeedHubBot(discord.Client):
             await interaction.response.send_message(embed=embed)
 
 
+def _setup_file_logging() -> logging.Logger:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = STATE_DIR / "bot.log"
+    logger = logging.getLogger("feedhub.bot")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = RotatingFileHandler(log_path, maxBytes=512_000, backupCount=2, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(handler)
+    return logger
+
+
 def main() -> int:
     load_dotenv(PROJECT_ROOT / ".env")
+    logger = _setup_file_logging()
     parser = argparse.ArgumentParser(description="Run Discord Feed Hub interactive bot")
     parser.add_argument(
         "--with-scheduler",
@@ -341,12 +357,29 @@ def main() -> int:
     token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
     guild_id_str = os.getenv("DISCORD_GUILD_ID", "").strip()
     if not token or not guild_id_str.isdigit():
-        print("ERROR: DISCORD_BOT_TOKEN and numeric DISCORD_GUILD_ID must be set in .env")
+        msg = "ERROR: DISCORD_BOT_TOKEN and numeric DISCORD_GUILD_ID must be set in .env"
+        logger.error(msg)
+        print(msg)
         return 1
 
-    bot = FeedHubBot(guild_id=int(guild_id_str), with_scheduler=args.with_scheduler)
-    bot.run(token)
-    return 0
+    backoff = 10
+    while True:
+        try:
+            logger.info("Starting FeedHubBot (with_scheduler=%s)", args.with_scheduler)
+            bot = FeedHubBot(guild_id=int(guild_id_str), with_scheduler=args.with_scheduler)
+            bot.run(token, log_handler=None)
+            logger.info("FeedHubBot exited cleanly.")
+            return 0
+        except discord.LoginFailure as exc:
+            logger.exception("Invalid Discord bot token: %s", exc)
+            return 1
+        except KeyboardInterrupt:
+            logger.info("FeedHubBot stopped by user.")
+            return 0
+        except Exception as exc:
+            logger.exception("FeedHubBot crashed (%s); retrying in %ss", exc, backoff)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60)
 
 
 if __name__ == "__main__":

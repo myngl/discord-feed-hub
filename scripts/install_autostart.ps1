@@ -24,8 +24,15 @@ $ArgsStr = if ($WithLocalScheduler) { "-m feedhub.bot --with-scheduler" } else {
 $Action = New-ScheduledTaskAction -Execute $PythonExe -Argument $ArgsStr -WorkingDirectory $ProjectDir
 $CurrentUser = "$env:USERDOMAIN\$env:USERNAME"
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+$Trigger.Delay = "PT15S"
 $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
-$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 2)
+$Settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
+    -StartWhenAvailable `
+    -RestartCount 999 `
+    -RestartInterval (New-TimeSpan -Minutes 1)
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description "Discord Feed Hub local slash-command & bookmark bot" -Force -ErrorAction Stop | Out-Null
-Write-Host "Installed startup task '$TaskName' ($ArgsStr) for $CurrentUser. Runs silently at logon (~50 MB RAM)."
+Write-Host "Installed startup task '$TaskName' ($ArgsStr) for $CurrentUser (unlimited runtime, 15s boot delay, auto-restart)."
