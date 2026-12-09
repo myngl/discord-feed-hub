@@ -27,6 +27,7 @@ PERSONA_AVATARS: dict[str, str] = {
     "ZZZ Watch": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/26a1.png",
     "Genshin Watch": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/2728.png",
     "Valorant Watch": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f3af.png",
+    "osu! Watch": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f3b5.png",
     "Otaku Wire": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f38c.png",
     "Meme Dealer": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f602.png",
     "Culture Pulse": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f4c8.png",

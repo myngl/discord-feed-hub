@@ -445,6 +445,29 @@ categories:
             name: "VLR.gg Esports"
             url: "https://www.vlr.gg/rss"
 
+      - name: "osugame"
+        topic: "osu! — scoreposts, pp records, OWC tournaments, official osu! news & YouTube updates."
+        persona: "osu! Watch"
+        color: 0xFF66AA
+        max_posts: 4
+        game: true
+        feeds:
+          - id: "reddit-osugame"
+            type: "reddit"
+            name: "r/osugame"
+            subreddit: "osugame"
+            min_score: 200
+            hot_keywords: ["pp record", "owc", "1500pp", "1600pp", "1700pp", "1800pp", "2000pp", "rework", "lazer", "first fc"]
+          - id: "osu-official-news"
+            type: "rss"
+            name: "osu! Official News"
+            url: "https://osu.ppy.sh/home/news?format=rss"
+            hot_keywords: ["rework", "owc", "world cup", "lazer", "pp"]
+          - id: "yt-osugame"
+            type: "youtube"
+            name: "osu! (YouTube)"
+            channel_id: "UCMeRgqzTfC5ja40B6kM6pdg"
+
   - name: "🎌 ANIME & MANGA"
     channels:
       - name: "anime-and-manga"
