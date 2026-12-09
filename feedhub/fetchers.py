@@ -379,18 +379,41 @@ async def fetch_github_trending(client: httpx.AsyncClient, feed: dict, channel_n
 
 async def fetch_nasa_apod(client: httpx.AsyncClient, feed: dict, channel_name: str, category_name: str) -> list[FeedItem]:
     api_key = os.getenv("NASA_API_KEY", "DEMO_KEY").strip() or "DEMO_KEY"
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     try:
         resp = await client.get(f"https://api.nasa.gov/planetary/apod?api_key={api_key}", timeout=8.0)
         if resp.status_code != 200:
             raise RuntimeError(f"NASA APOD HTTP {resp.status_code}")
         data = resp.json()
+        date_str = data.get("date", today_str)
+        title = f"NASA APOD ({date_str}): {data.get('title', 'Astronomy Picture of the Day')}"
+        img = data.get("url", "") if data.get("media_type") == "image" else data.get("thumbnail_url", "")
+        apod_page = f"https://apod.nasa.gov/apod/ap{date_str.replace('-', '')[2:]}.html"
+        summary = clean_text(data.get("explanation", ""), 320)
     except Exception:
-        # Fallback to official APOD RSS if api.nasa.gov times out or rate-limits
-        return await fetch_rss(client, {**feed, "url": "https://apod.nasa.gov/apod.rss"}, channel_name, category_name)
-    date_str = data.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-    title = f"NASA APOD ({date_str}): {data.get('title', 'Astronomy Picture of the Day')}"
-    img = data.get("url", "") if data.get("media_type") == "image" else data.get("thumbnail_url", "")
-    apod_page = f"https://apod.nasa.gov/apod/ap{date_str.replace('-', '')[2:]}.html"
+        # Fallback to official NASA Science APOD web page when api.nasa.gov DEMO_KEY rate-limits
+        page_resp = await client.get("https://science.nasa.gov/apod/", follow_redirects=True, timeout=12.0)
+        page_resp.raise_for_status()
+        soup = BeautifulSoup(page_resp.text, "html.parser")
+        main_el = soup.select_one("main") or soup
+        h2 = main_el.select_one("h2")
+        apod_title = clean_text(h2.get_text(" ", strip=True), 180) if h2 else "Astronomy Picture of the Day"
+        img = ""
+        for im in main_el.select("img"):
+            src = (im.get("src") or "").strip()
+            if "/apod/" in src.lower() or "dynamicimage" in src.lower():
+                img = src
+                break
+        summary = ""
+        for p in main_el.select("p"):
+            txt = p.get_text(" ", strip=True)
+            if txt.lower().startswith("explanation:"):
+                summary = clean_text(txt[len("explanation:"):].strip(), 320)
+                break
+        date_str = today_str
+        title = f"NASA APOD ({date_str}): {apod_title}"
+        apod_page = "https://science.nasa.gov/apod/"
+
     return [
         FeedItem(
             feed_id=feed["id"],
@@ -400,7 +423,7 @@ async def fetch_nasa_apod(client: httpx.AsyncClient, feed: dict, channel_name: s
             item_id=date_str,
             title=title,
             url=apod_page,
-            summary=clean_text(data.get("explanation", ""), 320),
+            summary=summary,
             image_url=img,
             published_at=datetime.now(timezone.utc),
         )

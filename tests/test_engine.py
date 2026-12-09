@@ -138,6 +138,89 @@ class TestFeedHubEngine(unittest.TestCase):
         alerts = evaluate_hot_candidates([meme], self.db, now_ts=now)
         self.assertEqual(alerts, [])
 
+    def test_sky_calendar_eclipse_match_and_embeds(self) -> None:
+        from datetime import date
+        from feedhub.sky_calendar import (
+            _format_countdown,
+            _format_mission_date,
+            _is_eclipse_visible_in_ph,
+            build_calendar_embeds,
+            build_daily_pulse_embed,
+        )
+
+        # Feb 6 solar eclipse must NOT falsely match Feb 20 PH lunar eclipse
+        vis_records = [("lunar", date(2027, 2, 20))]
+        self.assertFalse(
+            _is_eclipse_visible_in_ph("annular solar eclipse", date(2027, 2, 6), "", set(), vis_records)
+        )
+        self.assertTrue(
+            _is_eclipse_visible_in_ph("penumbral lunar eclipse", date(2027, 2, 20), "", set(), vis_records)
+        )
+        self.assertTrue(
+            _is_eclipse_visible_in_ph("penumbral lunar eclipse", date(2027, 2, 21), "", set(), vis_records)
+        )
+
+        # Countdown & precision formatting
+        self.assertEqual(_format_countdown(0, "DAY"), "Today")
+        self.assertEqual(_format_countdown(1, "DAY"), "Tomorrow")
+        self.assertEqual(_format_countdown(4, "DAY"), "in 4d")
+        self.assertEqual(_format_mission_date(date(2027, 1, 6), "DAY"), "Jan 6, 2027")
+        self.assertEqual(_format_mission_date(date(2027, 6, 30), "M"), "Jun 2027")
+        self.assertEqual(_format_mission_date(date(2028, 6, 30), "H1"), "H1 2028")
+
+        events = [
+            {
+                "month_key": "December 2026",
+                "date_iso": "2026-12-09",
+                "date_label": "Dec 9",
+                "days_away": 4,
+                "name": "Micro New Moon",
+                "icon": "🌑",
+                "ph_status": "🌑 Dark-sky window",
+                "pht_time": "8:51 AM PHT",
+                "url": "https://example.com/moon",
+                "desc": "",
+            }
+        ]
+        lunar = [
+            {
+                "name": "NASA Artemis III",
+                "date_iso": "2027-06-30",
+                "date_label": "Jun 2027",
+                "days_away": 207,
+                "precision": "M",
+                "countdown": "~7mo",
+                "icon": "🚀",
+                "note": "Crewed Orion + HLS LEO docking test",
+                "url": "https://www.nasa.gov/mission/artemis-iii/",
+                "achieved": False,
+            }
+        ]
+        deep_space = [
+            {
+                "name": "Voyager 1 — 1 Light-Day from Earth",
+                "date_iso": "2026-11-18",
+                "date_label": "Nov 18, 2026",
+                "days_away": -17,
+                "precision": "DAY",
+                "countdown": "✅ Achieved 17d ago",
+                "icon": "📡",
+                "note": "25.9B km · 24h one-way radio delay",
+                "url": "https://science.nasa.gov/mission/voyager/",
+                "achieved": True,
+            }
+        ]
+        embeds = build_calendar_embeds(
+            events,
+            [{"date": "Feb 20, 2027", "type": "Penumbral Lunar Eclipse", "url": "https://example.com/ec"}],
+            lunar_missions=lunar,
+            deep_space_milestones=deep_space,
+        )
+        self.assertEqual(len(embeds), 3)
+        self.assertIn("Lunar & Deep-Space Missions", embeds[1]["title"])
+        pulse = build_daily_pulse_embed(events, lunar, deep_space)
+        self.assertTrue(pulse["title"].startswith("🔭 Sky & Space Update"))
+
 
 if __name__ == "__main__":
     unittest.main()

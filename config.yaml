@@ -8,9 +8,11 @@ settings:
   sky_calendar:
     enabled: true
     channel: "astronomy"
-    thread_name: "📅 PH Sky Calendar (Upcoming Events)"
+    thread_name: "📅 PH Sky & Space Calendar (Events & Missions)"
     country: "philippines"
     lookahead_days: 90
+    include_space_missions: true
+    daily_pulse: true
   hot_radar:
     enabled: true
     channel: "hot-now"
@@ -273,7 +275,7 @@ categories:
   - name: "🌌 SCIENCE & SPACE"
     channels:
       - name: "astronomy"
-        topic: "NASA APOD, NASA YouTube & space news (see 📅 PH Sky Calendar thread for upcoming events)."
+        topic: "NASA APOD, NASA YouTube & space news (see 📅 PH Sky & Space Calendar thread for sky events, Artemis/lunar missions & Voyager milestones)."
         persona: "Cosmos Feed"
         color: 0x6366F1
         max_posts: 4
