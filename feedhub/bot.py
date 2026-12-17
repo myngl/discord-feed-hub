@@ -90,7 +90,15 @@ class FeedHubBot(discord.Client):
 
     async def on_ready(self) -> None:
         mode = "bot + local scheduler" if self.with_scheduler else "hybrid slash-command bot"
-        print(f"FeedHubBot online as {self.user} ({mode})")
+        msg = f"FeedHubBot online as {self.user} ({mode})"
+        logging.getLogger("feedhub.bot").info(msg)
+        print(msg)
+
+    async def on_resumed(self) -> None:
+        logging.getLogger("feedhub.bot").info("FeedHubBot gateway session resumed.")
+
+    async def on_disconnect(self) -> None:
+        logging.getLogger("feedhub.bot").warning("FeedHubBot disconnected from Discord gateway.")
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         """React with 🔖 on any message in the server to archive it into #saved-bookmarks."""
