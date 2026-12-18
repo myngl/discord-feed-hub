@@ -2,9 +2,9 @@ name: Scheduled Feed Waves (8 AM & 8 PM PH)
 
 on:
   schedule:
-    # Off-peak odd minute avoids GitHub Actions :00 UTC congestion
-    # 00:07 UTC = 08:07 Asia/Manila | 12:07 UTC = 20:07 Asia/Manila
-    - cron: "7 0,12 * * *"
+    # Fire at 23:57 UTC (07:57 Asia/Manila) & 11:57 UTC (19:57 Asia/Manila) to dodge 00:xx/12:xx UTC queue spikes.
+    # --scheduled strictly blocks off-hour runs outside the 8AM/8PM window and skips if the local bot already posted.
+    - cron: "57 11,23 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -46,7 +46,12 @@ jobs:
           CAMPUS_FB_CAMPUS_RSS: ${{ secrets.CAMPUS_FB_CAMPUS_RSS }}
           CAMPUS_FB_COLLEGE_RSS: ${{ secrets.CAMPUS_FB_COLLEGE_RSS }}
           CAMPUS_FB_ORG_RSS: ${{ secrets.CAMPUS_FB_ORG_RSS }}
-        run: uv run python -m feedhub.runner --mode wave
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            uv run python -m feedhub.runner --mode wave --scheduled
+          else
+            uv run python -m feedhub.runner --mode wave
+          fi
 
       - name: Save FeedHub SQLite state
         if: always()

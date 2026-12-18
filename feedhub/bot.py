@@ -53,6 +53,31 @@ class FeedHubBot(discord.Client):
         self.rest = DiscordREST()
         self.with_scheduler = with_scheduler
         self.scheduler: AsyncIOScheduler | None = None
+        self._wave_lock = asyncio.Lock()
+        self._did_startup_catchup = False
+
+    async def _run_scheduled_wave(self, trigger: str = "cron") -> None:
+        logger = logging.getLogger("feedhub.bot")
+        if self._wave_lock.locked():
+            logger.info("Scheduled wave (%s) skipped: wave already running.", trigger)
+            return
+        async with self._wave_lock:
+            try:
+                res = await run_wave(scheduled=True, dry_run=False)
+                if res.get("skipped_reason"):
+                    logger.info("Scheduled wave (%s) skipped: %s", trigger, res["skipped_reason"])
+                else:
+                    logger.info(
+                        "Scheduled wave (%s) done in %.1fs: fetched=%d posted=%d dupes=%d errors=%d",
+                        trigger,
+                        res["duration_sec"],
+                        res["fetched"],
+                        res["posted"],
+                        res["skipped_dupes"],
+                        len(res["errors"]),
+                    )
+            except Exception as exc:
+                logger.exception("Scheduled wave (%s) failed: %s", trigger, exc)
 
     async def setup_hook(self) -> None:
         self._register_commands()
@@ -66,9 +91,10 @@ class FeedHubBot(discord.Client):
             hour_str = ",".join(str(int(h)) for h in hours)
             self.scheduler = AsyncIOScheduler(timezone=tz)
             self.scheduler.add_job(
-                run_wave,
+                self._run_scheduled_wave,
                 CronTrigger(hour=hour_str, minute=0, timezone=tz),
-                misfire_grace_time=3600,
+                kwargs={"trigger": "cron"},
+                misfire_grace_time=2700,
                 coalesce=True,
                 max_instances=1,
             )
@@ -93,6 +119,9 @@ class FeedHubBot(discord.Client):
         msg = f"FeedHubBot online as {self.user} ({mode})"
         logging.getLogger("feedhub.bot").info(msg)
         print(msg)
+        if self.with_scheduler and not self._did_startup_catchup:
+            self._did_startup_catchup = True
+            asyncio.create_task(self._run_scheduled_wave(trigger="startup_catchup"))
 
     async def on_resumed(self) -> None:
         logging.getLogger("feedhub.bot").info("FeedHubBot gateway session resumed.")

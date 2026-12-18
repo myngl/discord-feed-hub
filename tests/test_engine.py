@@ -221,6 +221,31 @@ class TestFeedHubEngine(unittest.TestCase):
         pulse = build_daily_pulse_embed(events, lunar, deep_space)
         self.assertTrue(pulse["title"].startswith("🔭 Sky & Space Update"))
 
+    def test_wave_window_strict_8am_8pm_and_last_run(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from feedhub.runner import check_wave_window
+
+        tz = ZoneInfo("Asia/Manila")
+        # Valid 8 AM & 8 PM window times
+        self.assertTrue(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 7, 57, tzinfo=tz))[0])
+        self.assertTrue(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 8, 0, tzinfo=tz))[0])
+        self.assertTrue(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 20, 24, tzinfo=tz))[0])
+        self.assertTrue(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 20, 45, tzinfo=tz))[0])
+        # Off-hour times (like delayed GitHub Actions runs) must be rejected
+        self.assertFalse(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 9, 0, tzinfo=tz))[0])
+        self.assertFalse(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 13, 4, tzinfo=tz))[0])
+        self.assertFalse(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 1, 52, tzinfo=tz))[0])
+        self.assertFalse(check_wave_window([8, 20], "Asia/Manila", datetime(2026, 12, 18, 21, 10, tzinfo=tz))[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = FeedDB(Path(tmp) / "test.db")
+            self.assertIsNone(db.last_run_at("wave"))
+            db.record_run("wave", 12.3, 100, 20, 5, 0, 0)
+            self.assertIsNotNone(db.last_run_at("wave"))
+            self.assertIsNone(db.last_run_at("hot"))
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

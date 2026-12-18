@@ -300,6 +300,13 @@ class FeedDB:
         )
         self.conn.commit()
 
+    def last_run_at(self, mode: str) -> float | None:
+        row = self.conn.execute(
+            "SELECT started_at FROM run_history WHERE mode = ? ORDER BY id DESC LIMIT 1",
+            (mode,),
+        ).fetchone()
+        return float(row["started_at"]) if row else None
+
     def stats(self) -> dict:
         seen_count = self.conn.execute("SELECT COUNT(*) FROM seen_items").fetchone()[0]
         hot_count = self.conn.execute("SELECT COUNT(*) FROM hot_alerts").fetchone()[0]

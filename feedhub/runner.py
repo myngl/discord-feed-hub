@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timedelta
 import time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -141,6 +143,36 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATE_DIR = PROJECT_ROOT / "state"
 
 
+def check_wave_window(
+    wave_hours: list[int],
+    tz_name: str = "Asia/Manila",
+    now: datetime | None = None,
+    early_minutes: int = 5,
+    late_minutes: int = 45,
+) -> tuple[bool, str, float]:
+    """Return (in_window, slot_label, slot_start_ts) for the nearest scheduled wave hour."""
+    tz = ZoneInfo(tz_name)
+    current = now.astimezone(tz) if now else datetime.now(tz)
+    hours = sorted({int(h) % 24 for h in (wave_hours or [8, 20])})
+
+    best_slot: datetime | None = None
+    best_delta = float("inf")
+    for day_offset in (-1, 0, 1):
+        base_day = (current + timedelta(days=day_offset)).date()
+        for h in hours:
+            slot = datetime(base_day.year, base_day.month, base_day.day, h, 0, tzinfo=tz)
+            delta = (current - slot).total_seconds()
+            if -early_minutes * 60 <= delta <= late_minutes * 60:
+                return True, slot.strftime("%Y-%m-%d %H:%M %Z"), slot.timestamp()
+            if abs(delta) < abs(best_delta):
+                best_delta = delta
+                best_slot = slot
+
+    label = best_slot.strftime("%Y-%m-%d %H:%M %Z") if best_slot else current.strftime("%Y-%m-%d %H:%M %Z")
+    ts = best_slot.timestamp() if best_slot else current.timestamp()
+    return False, label, ts
+
+
 async def fetch_all_channels(
     config: dict[str, Any],
     only_channel: str | None = None,
@@ -185,6 +217,7 @@ async def run_wave(
     db_path: Path | None = None,
     only_channel: str | None = None,
     dry_run: bool = False,
+    scheduled: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     store = ConfigStore(config_path)
@@ -195,6 +228,66 @@ async def run_wave(
     settings = config.get("settings", {})
     default_cap = int(settings.get("default_max_posts_per_wave", 4))
     tz_name = settings.get("timezone", "Asia/Manila")
+    wave_hours = [int(h) for h in settings.get("wave_hours", [8, 20])]
+    window_minutes = int(settings.get("wave_window_minutes", 45))
+
+    if scheduled and not only_channel:
+        in_window, slot_label, slot_ts = check_wave_window(
+            wave_hours, tz_name=tz_name, early_minutes=5, late_minutes=window_minutes
+        )
+        if not in_window:
+            db.close()
+            return {
+                "mode": "wave",
+                "dry_run": dry_run,
+                "duration_sec": round(time.perf_counter() - t0, 2),
+                "fetched": 0,
+                "posted": 0,
+                "skipped_dupes": 0,
+                "skipped_reason": f"outside_wave_window (nearest slot {slot_label})",
+                "errors": [],
+                "preview": [],
+            }
+
+        slot_cutoff = slot_ts - 15 * 60
+        last_local = db.last_run_at("wave")
+        if not dry_run and last_local and last_local >= slot_cutoff:
+            db.close()
+            return {
+                "mode": "wave",
+                "dry_run": dry_run,
+                "duration_sec": round(time.perf_counter() - t0, 2),
+                "fetched": 0,
+                "posted": 0,
+                "skipped_dupes": 0,
+                "skipped_reason": f"already_ran_locally ({slot_label})",
+                "errors": [],
+                "preview": [],
+            }
+
+        if not dry_run:
+            digest_ch = store.find_role_channel("digest", config)
+            if digest_ch:
+                d_name = slugify_channel(digest_ch["name"])
+                async with httpx.AsyncClient(timeout=15.0) as check_client:
+                    ch_ids = await resolve_channel_ids(check_client, rest)
+                    if ch_ids.get(d_name):
+                        _, _, newest_d_ts = await fetch_recent_discord_keys(
+                            check_client, rest, ch_ids[d_name], limit=3
+                        )
+                        if newest_d_ts and newest_d_ts >= slot_cutoff:
+                            db.close()
+                            return {
+                                "mode": "wave",
+                                "dry_run": dry_run,
+                                "duration_sec": round(time.perf_counter() - t0, 2),
+                                "fetched": 0,
+                                "posted": 0,
+                                "skipped_dupes": 0,
+                                "skipped_reason": f"already_posted_in_discord ({slot_label})",
+                                "errors": [],
+                                "preview": [],
+                            }
 
     by_channel, errors = await fetch_all_channels(config, only_channel=only_channel)
     total_fetched = sum(len(v) for v in by_channel.values())
@@ -454,6 +547,11 @@ def main() -> int:
     parser.add_argument("--mode", choices=["wave", "hot", "provision"], required=True)
     parser.add_argument("--channel", default=None, help="Limit wave to a single channel name")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and evaluate without posting to Discord")
+    parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Enforce configured 8AM/8PM wave window and skip if another runner already posted this wave",
+    )
     args = parser.parse_args()
 
     if args.mode == "provision":
@@ -465,10 +563,11 @@ def main() -> int:
         return 0
 
     if args.mode == "wave":
-        res = asyncio.run(run_wave(only_channel=args.channel, dry_run=args.dry_run))
+        res = asyncio.run(run_wave(only_channel=args.channel, dry_run=args.dry_run, scheduled=args.scheduled))
     else:
         res = asyncio.run(run_hot_radar(dry_run=args.dry_run))
 
+    skip_note = f" | skipped={res['skipped_reason']}" if res.get("skipped_reason") else ""
     print(
         f"[{res['mode'].upper()}] done in {res['duration_sec']}s | "
         + (
@@ -476,7 +575,7 @@ def main() -> int:
             if res["mode"] == "wave"
             else f"scanned={res['scanned']} hot_promoted={res['promoted']}"
         )
-        + f" | errors={len(res['errors'])}"
+        + f"{skip_note} | errors={len(res['errors'])}"
     )
     for line in res.get("preview", []):
         print(line)
