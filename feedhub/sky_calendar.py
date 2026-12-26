@@ -1003,7 +1003,9 @@ async def sync_sky_calendar_thread(
     custom_milestones = cal_cfg.get("custom_milestones", []) or []
     tz_name = config.get("settings", {}).get("timezone", "Asia/Manila")
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=15.0, write=10.0, pool=10.0)
+    ) as client:
         events, ph_eclipses = await fetch_calendar_data(
             client, country=country, lookahead_days=lookahead_days, tz_name=tz_name
         )

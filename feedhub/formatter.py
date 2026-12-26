@@ -133,9 +133,11 @@ def build_digest_embed(
     tz_name: str = "Asia/Manila",
     total_posted: int = 0,
     total_dupes: int = 0,
+    slot_hour: int | None = None,
 ) -> dict:
     now_local = datetime.now(ZoneInfo(tz_name))
-    wave_label = "Morning Wave" if now_local.hour < 14 else "Evening Wave"
+    eff_hour = slot_hour if slot_hour is not None else now_local.hour
+    wave_label = "Morning Wave" if eff_hour < 14 else "Evening Wave"
     lines: list[str] = []
     for item in highlights[:10]:
         tag = item.channel_name.upper()[:14]

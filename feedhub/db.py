@@ -121,6 +121,14 @@ class FeedDB:
                 hot_promoted INTEGER NOT NULL,
                 errors INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS wave_slots (
+                slot_key TEXT PRIMARY KEY,
+                slot_label TEXT NOT NULL,
+                completed_at REAL NOT NULL,
+                source TEXT NOT NULL,
+                posted INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
         self.conn.commit()
@@ -278,6 +286,31 @@ class FeedDB:
         self.conn.execute("DELETE FROM seen_items WHERE posted_at < ?", (now - days * 86400,))
         self.conn.execute("DELETE FROM velocity_snapshots WHERE last_seen_at < ?", (now - 3 * 86400,))
         self.conn.execute("DELETE FROM recent_rss_headlines WHERE seen_at < ?", (now - 12 * 3600,))
+        self.conn.execute("DELETE FROM wave_slots WHERE completed_at < ?", (now - days * 86400,))
+        self.conn.commit()
+
+    def has_completed_slot(self, slot_key: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM wave_slots WHERE slot_key = ? LIMIT 1",
+            (slot_key,),
+        ).fetchone()
+        return row is not None
+
+    def mark_wave_slot(
+        self,
+        slot_key: str,
+        slot_label: str,
+        source: str = "local",
+        posted: int = 0,
+        completed_at: float | None = None,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO wave_slots (slot_key, slot_label, completed_at, source, posted)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (slot_key, slot_label, completed_at if completed_at is not None else time.time(), source, posted),
+        )
         self.conn.commit()
 
     def record_run(

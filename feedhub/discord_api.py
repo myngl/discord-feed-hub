@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import random
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+logger = logging.getLogger("feedhub.discord")
+
 API_BASE = "https://discord.com/api/v10"
 WEBHOOK_NAME = "FeedBot"
+TRANSIENT_ERRORS = (httpx.TransportError, OSError)
+DEFAULT_DISCORD_TIMEOUT = httpx.Timeout(connect=10.0, read=20.0, write=15.0, pool=10.0)
 
 
 class DiscordREST:
@@ -32,11 +38,32 @@ class DiscordREST:
         *,
         headers: dict[str, str] | None = None,
         json_body: dict[str, Any] | None = None,
-        max_retries: int = 4,
+        max_retries: int = 5,
+        base_backoff: float = 1.5,
+        max_backoff: float = 20.0,
     ) -> httpx.Response:
+        last_resp: httpx.Response | None = None
         for attempt in range(max_retries):
-            resp = await client.request(method, url, headers=headers, json=json_body)
+            try:
+                resp = await client.request(method, url, headers=headers, json=json_body)
+            except TRANSIENT_ERRORS as exc:
+                if attempt < max_retries - 1:
+                    delay = min(base_backoff * (2 ** attempt) + random.uniform(0.0, 0.4), max_backoff)
+                    logger.warning(
+                        "Discord %s transient error (attempt %d/%d): %s; retrying in %.2fs",
+                        method,
+                        attempt + 1,
+                        max_retries,
+                        exc,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+            last_resp = resp
             if resp.status_code == 429:
+                if attempt >= max_retries - 1:
+                    resp.raise_for_status()
                 retry_after = 1.5
                 try:
                     retry_after = float(resp.json().get("retry_after", 1.5))
@@ -45,12 +72,14 @@ class DiscordREST:
                 await asyncio.sleep(min(retry_after + 0.25, 10.0))
                 continue
             if resp.status_code >= 500 and attempt < max_retries - 1:
-                await asyncio.sleep(1.0 * (attempt + 1))
+                delay = min(base_backoff * (2 ** attempt), max_backoff)
+                await asyncio.sleep(delay)
                 continue
             resp.raise_for_status()
             return resp
-        resp.raise_for_status()
-        return resp
+        assert last_resp is not None
+        last_resp.raise_for_status()
+        return last_resp
 
     async def post_webhook(
         self,
@@ -113,7 +142,7 @@ class DiscordREST:
         server_map: dict[str, Any] = {"guild_id": self.guild_id, "categories": {}, "channels": {}}
         webhooks_map: dict[str, str] = {}
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=DEFAULT_DISCORD_TIMEOUT) as client:
             ch_resp = await self._request_with_retry(
                 client, "GET", f"{API_BASE}/guilds/{self.guild_id}/channels", headers=headers
             )

@@ -2,9 +2,10 @@ name: Scheduled Feed Waves (8 AM & 8 PM PH)
 
 on:
   schedule:
-    # Fire at 23:57 UTC (07:57 Asia/Manila) & 11:57 UTC (19:57 Asia/Manila) to dodge 00:xx/12:xx UTC queue spikes.
-    # --scheduled strictly blocks off-hour runs outside the 8AM/8PM window and skips if the local bot already posted.
-    - cron: "57 11,23 * * *"
+    # Primary triggers near 07:53 & 19:53 Asia/Manila + off-peak backup triggers at 08:23 & 20:23 PHT.
+    # --scheduled resolves the active 8AM/8PM slot (up to 9h catch-up) and skips if local bot or prior run already posted that slot.
+    - cron: "53 11,23 * * *"
+    - cron: "23 0,12 * * *"
   workflow_dispatch:
 
 concurrency:

@@ -13,15 +13,24 @@ import time
 from pathlib import Path
 
 import discord
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from discord import app_commands
 from dotenv import load_dotenv
 
 from feedhub.config_store import ConfigStore, slugify_channel
 from feedhub.db import FeedDB
 from feedhub.discord_api import DiscordREST
-from feedhub.runner import PROJECT_ROOT, STATE_DIR, run_hot_radar, run_wave
+from feedhub.runner import (
+    PROJECT_ROOT,
+    STATE_DIR,
+    TransientNetworkError,
+    resolve_wave_slot,
+    run_hot_radar,
+    run_wave,
+)
 
 BOOKMARK_EMOJI = "🔖"
 
@@ -54,30 +63,137 @@ class FeedHubBot(discord.Client):
         self.with_scheduler = with_scheduler
         self.scheduler: AsyncIOScheduler | None = None
         self._wave_lock = asyncio.Lock()
+        self._hot_lock = asyncio.Lock()
         self._did_startup_catchup = False
+        self._last_catchup_check_mono: float = 0.0
+        self._pending_recovery_slot: str | None = None
 
-    async def _run_scheduled_wave(self, trigger: str = "cron") -> None:
+    def _is_current_slot_pending_locally(self) -> tuple[bool, str, str]:
+        cfg = self.store.load()
+        settings = cfg.get("settings", {})
+        tz_name = settings.get("timezone", "Asia/Manila")
+        wave_hours = [int(h) for h in settings.get("wave_hours", [8, 20])]
+        early_minutes = int(settings.get("wave_early_minutes", 10))
+        catchup_minutes = int(settings.get("wave_catchup_minutes", 540))
+        eligible, slot_key, slot_label, slot_ts, _ = resolve_wave_slot(
+            wave_hours,
+            tz_name=tz_name,
+            early_minutes=early_minutes,
+            late_minutes=catchup_minutes,
+        )
+        if not eligible:
+            return False, slot_key, f"outside_wave_window (last slot {slot_label})"
+
+        db = FeedDB()
+        try:
+            if db.has_completed_slot(slot_key):
+                return False, slot_key, f"already_ran_locally ({slot_label})"
+            last_local = db.last_run_at("wave")
+            if last_local is not None and last_local >= slot_ts - 15 * 60:
+                return False, slot_key, f"already_ran_locally ({slot_label})"
+        finally:
+            db.close()
+        return True, slot_key, slot_label
+
+    async def _run_scheduled_wave(
+        self,
+        trigger: str = "cron",
+        *,
+        max_attempts: int = 4,
+        retry_delays: tuple[float, ...] = (15.0, 45.0, 120.0),
+        quiet_skip: bool = False,
+    ) -> None:
         logger = logging.getLogger("feedhub.bot")
+        pending, slot_key, reason = self._is_current_slot_pending_locally()
+        if not pending:
+            if not quiet_skip:
+                logger.info("Scheduled wave (%s) skipped: %s", trigger, reason)
+            return
         if self._wave_lock.locked():
-            logger.info("Scheduled wave (%s) skipped: wave already running.", trigger)
+            if not quiet_skip:
+                logger.info("Scheduled wave (%s) skipped: wave already running.", trigger)
             return
         async with self._wave_lock:
+            pending, slot_key, reason = self._is_current_slot_pending_locally()
+            if not pending:
+                if not quiet_skip:
+                    logger.info("Scheduled wave (%s) skipped: %s", trigger, reason)
+                return
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    res = await run_wave(scheduled=True, dry_run=False)
+                    self._pending_recovery_slot = None
+                    skip_reason = res.get("skipped_reason")
+                    if skip_reason:
+                        if not quiet_skip or (
+                            not skip_reason.startswith("outside_wave_window")
+                            and not skip_reason.startswith("already_ran_locally")
+                        ):
+                            logger.info("Scheduled wave (%s) skipped: %s", trigger, skip_reason)
+                    else:
+                        logger.info(
+                            "Scheduled wave (%s) done in %.1fs: fetched=%d posted=%d dupes=%d errors=%d",
+                            trigger,
+                            res["duration_sec"],
+                            res["fetched"],
+                            res["posted"],
+                            res["skipped_dupes"],
+                            len(res["errors"]),
+                        )
+                    return
+                except (httpx.TransportError, OSError, TransientNetworkError) as exc:
+                    self._pending_recovery_slot = slot_key
+                    if attempt < max_attempts:
+                        delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                        logger.warning(
+                            "Scheduled wave (%s) transient network error (attempt %d/%d): %s; retrying in %.0fs",
+                            trigger,
+                            attempt,
+                            max_attempts,
+                            exc,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                    else:
+                        logger.error(
+                            "Scheduled wave (%s) failed after %d attempts (%s); pending recovery for slot %s on reconnect/watchdog.",
+                            trigger,
+                            max_attempts,
+                            exc,
+                            slot_key,
+                        )
+                        return
+                except Exception as exc:
+                    logger.exception("Scheduled wave (%s) failed: %s", trigger, exc)
+                    return
+
+    def _schedule_catchup(self, trigger: str) -> None:
+        if not self.with_scheduler:
+            return
+        now_mono = time.monotonic()
+        if trigger != "startup_catchup" and now_mono - self._last_catchup_check_mono < 45.0:
+            return
+        self._last_catchup_check_mono = now_mono
+        asyncio.create_task(
+            self._run_scheduled_wave(
+                trigger=trigger,
+                max_attempts=3,
+                retry_delays=(15.0, 45.0),
+                quiet_skip=(trigger != "startup_catchup"),
+            )
+        )
+
+    async def _run_hot_radar_safe(self) -> None:
+        logger = logging.getLogger("feedhub.bot")
+        if self._hot_lock.locked():
+            return
+        async with self._hot_lock:
             try:
-                res = await run_wave(scheduled=True, dry_run=False)
-                if res.get("skipped_reason"):
-                    logger.info("Scheduled wave (%s) skipped: %s", trigger, res["skipped_reason"])
-                else:
-                    logger.info(
-                        "Scheduled wave (%s) done in %.1fs: fetched=%d posted=%d dupes=%d errors=%d",
-                        trigger,
-                        res["duration_sec"],
-                        res["fetched"],
-                        res["posted"],
-                        res["skipped_dupes"],
-                        len(res["errors"]),
-                    )
+                await run_hot_radar(dry_run=False)
+            except (httpx.TransportError, OSError) as exc:
+                logger.warning("Hot Radar skipped due to transient network error: %s", exc)
             except Exception as exc:
-                logger.exception("Scheduled wave (%s) failed: %s", trigger, exc)
+                logger.exception("Hot Radar failed: %s", exc)
 
     async def setup_hook(self) -> None:
         self._register_commands()
@@ -86,27 +202,42 @@ class FeedHubBot(discord.Client):
 
         if self.with_scheduler:
             cfg = self.store.load()
-            tz = cfg.get("settings", {}).get("timezone", "Asia/Manila")
-            hours = cfg.get("settings", {}).get("wave_hours", [8, 20])
+            settings = cfg.get("settings", {})
+            tz = settings.get("timezone", "Asia/Manila")
+            hours = settings.get("wave_hours", [8, 20])
+            catchup_minutes = int(settings.get("wave_catchup_minutes", 540))
             hour_str = ",".join(str(int(h)) for h in hours)
             self.scheduler = AsyncIOScheduler(timezone=tz)
             self.scheduler.add_job(
                 self._run_scheduled_wave,
                 CronTrigger(hour=hour_str, minute=0, timezone=tz),
                 kwargs={"trigger": "cron"},
-                misfire_grace_time=2700,
+                misfire_grace_time=max(2700, catchup_minutes * 60),
                 coalesce=True,
                 max_instances=1,
             )
             self.scheduler.add_job(
-                run_hot_radar,
+                self._run_scheduled_wave,
+                IntervalTrigger(minutes=10),
+                kwargs={
+                    "trigger": "watchdog",
+                    "max_attempts": 2,
+                    "retry_delays": (20.0,),
+                    "quiet_skip": True,
+                },
+                misfire_grace_time=300,
+                coalesce=True,
+                max_instances=1,
+            )
+            self.scheduler.add_job(
+                self._run_hot_radar_safe,
                 CronTrigger(hour="7-23", minute="15,45", timezone=tz),
                 misfire_grace_time=600,
                 coalesce=True,
                 max_instances=1,
             )
             self.scheduler.add_job(
-                run_hot_radar,
+                self._run_hot_radar_safe,
                 CronTrigger(hour="0-6", minute=15, timezone=tz),
                 misfire_grace_time=600,
                 coalesce=True,
@@ -119,12 +250,15 @@ class FeedHubBot(discord.Client):
         msg = f"FeedHubBot online as {self.user} ({mode})"
         logging.getLogger("feedhub.bot").info(msg)
         print(msg)
-        if self.with_scheduler and not self._did_startup_catchup:
+        if self.with_scheduler:
+            trig = "startup_catchup" if not self._did_startup_catchup else "reconnect_catchup"
             self._did_startup_catchup = True
-            asyncio.create_task(self._run_scheduled_wave(trigger="startup_catchup"))
+            self._schedule_catchup(trig)
 
     async def on_resumed(self) -> None:
         logging.getLogger("feedhub.bot").info("FeedHubBot gateway session resumed.")
+        if self.with_scheduler:
+            self._schedule_catchup("resumed_catchup")
 
     async def on_disconnect(self) -> None:
         logging.getLogger("feedhub.bot").warning("FeedHubBot disconnected from Discord gateway.")
@@ -401,6 +535,7 @@ def main() -> int:
 
     backoff = 10
     while True:
+        run_started = time.monotonic()
         try:
             logger.info("Starting FeedHubBot (with_scheduler=%s)", args.with_scheduler)
             bot = FeedHubBot(guild_id=int(guild_id_str), with_scheduler=args.with_scheduler)
@@ -414,6 +549,8 @@ def main() -> int:
             logger.info("FeedHubBot stopped by user.")
             return 0
         except Exception as exc:
+            if time.monotonic() - run_started > 120:
+                backoff = 10
             logger.exception("FeedHubBot crashed (%s); retrying in %ss", exc, backoff)
             time.sleep(backoff)
             backoff = min(backoff * 2, 60)

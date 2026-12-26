@@ -4,6 +4,10 @@
 settings:
   timezone: "Asia/Manila"
   wave_hours: [8, 20]
+  wave_early_minutes: 10
+  wave_catchup_minutes: 540   # Allow missed-wave catch-up up to 9h after 8AM/8PM (leaves 3h buffer before next slot)
+  max_concurrent_feeds: 8
+  source_timeout_sec: 25
   default_max_posts_per_wave: 4
   sky_calendar:
     enabled: true

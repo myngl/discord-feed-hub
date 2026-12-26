@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import random
 import re
 import xml.etree.ElementTree as ET
 from calendar import timegm
@@ -30,6 +31,8 @@ DEAD_SOCIAL_POST_RE = re.compile(
 )
 REDDIT_SEM = asyncio.Semaphore(2)
 _REDDIT_OAUTH_TOKEN: tuple[str, float] | None = None
+TRANSIENT_FETCH_ERRORS = (httpx.TransportError, OSError)
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 async def _get_reddit_oauth_token(client: httpx.AsyncClient) -> str | None:
@@ -301,11 +304,14 @@ async def fetch_hackernews(client: httpx.AsyncClient, feed: dict, channel_name: 
     top_resp.raise_for_status()
     ids = top_resp.json()[:25]
 
+    hn_sem = asyncio.Semaphore(6)
+
     async def get_one(story_id: int) -> dict | None:
-        r = await client.get(f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json")
-        if r.status_code == 200:
-            return r.json()
-        return None
+        async with hn_sem:
+            r = await client.get(f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json")
+            if r.status_code == 200:
+                return r.json()
+            return None
 
     stories = await asyncio.gather(*(get_one(i) for i in ids), return_exceptions=True)
     items: list[FeedItem] = []
@@ -1069,13 +1075,41 @@ async def fetch_feed(
     feed: dict,
     channel_name: str,
     category_name: str,
+    *,
+    timeout_sec: float | None = None,
+    max_retries: int = 2,
+    base_backoff: float = 1.0,
+    max_backoff: float = 6.0,
 ) -> tuple[list[FeedItem], str | None]:
     ftype = feed.get("type", "rss")
     fn = FETCHERS.get(ftype)
     if not fn:
         return [], f"Unknown feed type '{ftype}' for {feed.get('id')}"
+    eff_timeout = float(feed.get("timeout_sec") or timeout_sec or 25.0)
+
+    async def _run_with_retries() -> list[FeedItem]:
+        for attempt in range(max_retries + 1):
+            try:
+                return await fn(client, feed, channel_name, category_name)
+            except TRANSIENT_FETCH_ERRORS:
+                if attempt < max_retries:
+                    delay = min(base_backoff * (2 ** attempt) + random.uniform(0.0, 0.35), max_backoff)
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status in RETRYABLE_STATUS_CODES and attempt < max_retries:
+                    delay = min(base_backoff * (2 ** attempt) + random.uniform(0.0, 0.35), max_backoff)
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+        return []
+
     try:
-        items = await fn(client, feed, channel_name, category_name)
+        items = await asyncio.wait_for(_run_with_retries(), timeout=eff_timeout)
         return items, None
+    except asyncio.TimeoutError:
+        return [], f"[{feed.get('id', ftype)}] TimeoutError: exceeded {eff_timeout:.0f}s"
     except Exception as exc:
         return [], f"[{feed.get('id', ftype)}] {type(exc).__name__}: {exc}"

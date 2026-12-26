@@ -12,7 +12,8 @@ from bs4 import BeautifulSoup
 
 from feedhub.models import FeedItem
 
-ENRICH_SEM = asyncio.Semaphore(8)
+ENRICH_SEM = asyncio.Semaphore(5)
+ENRICH_ITEM_TIMEOUT = 10.0
 BOILERPLATE_RE = re.compile(
     r"(enable javascript|cookies|subscribe to continue|sign up for our newsletter|all rights reserved|"
     r"accept all|privacy policy|terms of service|log in to continue|read more at|click here to)",
@@ -228,5 +229,8 @@ async def enrich_item(client: httpx.AsyncClient, item: FeedItem) -> FeedItem:
 async def enrich_batch(client: httpx.AsyncClient, items: list[FeedItem]) -> list[FeedItem]:
     if not items:
         return items
-    await asyncio.gather(*(enrich_item(client, it) for it in items), return_exceptions=True)
+    await asyncio.gather(
+        *(asyncio.wait_for(enrich_item(client, it), timeout=ENRICH_ITEM_TIMEOUT) for it in items),
+        return_exceptions=True,
+    )
     return items
